@@ -1,13 +1,21 @@
 {
+  "run_scheduled_pipeline_on_usage_credits": false,
   "gmail_job_alerts_label": "Linkedin Alerts",
   "gmail_job_applications_label": "Jobs",
   "alerts_lookback_days": 7,
   "application_lookback_days": 120,
   "use_cv_for_scoring": false,
-  "job_page_recheck_days": 7,
   "applications_archive_after_months": 4,
   "other_roles_min_score": 35,
-  "title_exclusion_keywords": ["marketing", "account executive", "enablement", "pre-sales", "presales"],
+  "title_exclusion_keywords": [
+    "marketing",
+    "account executive",
+    "enablement",
+    "pre-sales",
+    "presales",
+    "solution consultant",
+    "solutions consultant"
+  ],
   "report_section_defaults": {
     "next_steps": "open",
     "open_interviews": "open",
@@ -15,7 +23,7 @@
     "failed_interviews": "collapsed",
     "high_priority": "open",
     "other_roles": "open",
-    "already_applied": "collapsed",
+    "already_applied": "open",
     "excluded": "open"
   },
   "excluded_filter_defaults": {

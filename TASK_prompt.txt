@@ -1,3 +1,91 @@
+USAGE-CREDIT GATE — MANDATORY, CHECK FIRST, BEFORE ANYTHING ELSE (added 27 Nov 2026,
+per the user's explicit request):
+
+Before doing ANY other work on a SCHEDULED (automatic) firing of the daily pipeline —
+before reading config.json, before any Gmail search, before any file read — determine
+whether this session is running on paid usage credits (extra usage beyond the plan's
+included limits), including a run that was paused by a usage limit and is later resumed
+or continued. If there is no indication of that, proceed normally with the run below.
+
+If this session IS running on usage credits:
+  - Read config.json's run_scheduled_pipeline_on_usage_credits flag (treat it as false/No
+    if the key is absent or config.json itself can't be read yet).
+  - If false (the default/No) → STOP IMMEDIATELY. Do not read any further config/rubric/
+    cache files, do not scan Gmail, do not write to any cache/feedback file, do not build
+    or publish the report, and do not send a chat/notification summary. This is a silent
+    no-op for the scheduled firing — exit the run having done nothing.
+  - If true (Yes) → proceed with the full pipeline as normal despite running on usage
+    credits.
+
+This gate applies ONLY to a SCHEDULED/automatic firing of the full daily pipeline. It does
+NOT apply to:
+  - interactive feedback processing (NOGO/Applied/Rejected/interview/etc. updates) within
+    an already-active session — those still apply directly per the INTERACTIVE FEEDBACK
+    rules below, regardless of credit status, since the user is actively present and
+    asking for them;
+  - any run the user explicitly asks for in chat right now (e.g. "run the report now",
+    "rebuild and publish") — an explicit ask overrides the gate just like a manual trigger
+    firing would.
+
+---
+
+INTERACTIVE FEEDBACK — REFRESH THE REPORT IN THE SAME TURN — MANDATORY, NO EXCEPTIONS:
+
+Whenever the user reports ANY job status/feedback in conversation — NOGO/skip, closed,
+applied, rejected, interview, failed_interview, follow-up, a comment, a corrected date, a
+hiring-manager contact, literally anything that touches inputs/job_feedback.json or
+cache/applications_cache.json — updating that JSON file is only HALF the job. In the SAME
+turn, before telling the user "done" or "logged," you must also refresh
+reports/daily-job-report-<date>.html so it reflects the change: move the job to its correct
+section, update every header counter that changed, and save (overwrite in place — one file,
+no versioned/renamed copies, not even a .bak of the report itself).
+- Do NOT stop after writing the JSON and wait for the next scheduled daily run.
+- Do NOT wait for the user to notice the report is stale and ask a second time.
+- When several feedback items arrive back-to-back in one message or in quick succession,
+  it is fine to apply all the JSON writes first and then refresh the report once for the
+  whole batch — but the refresh must still happen before you consider the exchange finished,
+  not be skipped because "the daily run will pick it up."
+- This applies however the refresh is done — a targeted incremental patch of the existing
+  HTML (the default for NOGO/follow-up/failed-interview, see the shortcuts further down) or
+  a full rerun of the day's build_report.py script (acceptable when a targeted patch
+  would itself risk a reconciliation error, e.g. several edits touching overlapping
+  sections/counters at once) — either way, the one-file-per-day and single-rolling-.bak
+  conventions still apply, and a quick spot-check (job in the right section, counters right,
+  no stray duplicate) is expected before replying.
+- The full step-by-step procedure, including the NOGO/follow-up/failed-interview shortcuts
+  that skip LinkedIn/browser lookups, is documented later in this file — read that before
+  doing the refresh, not just this banner.
+
+PROCESS FEEDBACK DIRECTLY — NO SUB-AGENT DELEGATION FOR SINGLE FEEDBACK ITEMS. Within an already-active session/turn — i.e. NOT the initial
+daily pipeline run, which still follows the SPLIT SUB-AGENT CALLS rule above — a single
+interactive feedback item (NOGO/closed/applied/rejected/interview/follow-up/comment/date
+correction) reported in chat must be applied DIRECTLY in the main thread: read/write
+inputs/job_feedback.json (and cache/applications_cache.json or cache/jobs_page_cache.json
+if relevant) with the usual rolling-.bak-before-write + re-validate-after-write discipline,
+patch reports/daily-job-report-<date>.html directly, and republish the live artifact per
+claude/live-report-artifact.md — all without spawning a sub-agent for the item. When
+several feedback items arrive back-to-back, it remains fine to batch the JSON writes and
+do a single report refresh + single artifact republish for the whole batch (per the
+existing rule above), still done directly, not via sub-agent dispatch. Sub-agents remain
+the right tool for the heavier phases of a full daily run (steps 1-3, 4-8b, page-visit
+batching) — this rule only concerns one-off interactive feedback processed mid-conversation.
+
+DO NOT PROACTIVELY RE-NAVIGATE THE CHROME TAB AFTER A FEEDBACK UPDATE. After applying a
+feedback update and republishing the live artifact, do NOT automatically drive Chrome to
+re-navigate/refresh the tab — a one-line chat confirmation that the update was applied and
+republished is sufficient, same as the existing "brief one-line chat confirmation... no
+file card needed" rule in claude/live-report-artifact.md. Only navigate Chrome to the report at all if the user explicitly asks for that in a given instance. Never show the report in Chrome proactively at the end of a daily run; publish the artifact every run, but do not open/navigate/screenshot it.
+
+ALWAYS GIVE A CLICKABLE ARTIFACT LINK IN CHAT AFTER EVERY RUN. After publishing/republishing the live
+artifact — on a daily run OR a feedback update — the chat reply must include the current
+artifact URL as an actual clickable link (e.g. markdown `[Open the LinkedIn Job
+Report](<url>)` or the bare URL pasted in text) — pull the URL from
+report_artifact_url.txt, do not just say "the artifact was updated" without the link. This
+is in addition to, not instead of, the one-line chat summary/confirmation already required
+above — give both every time. This does NOT change the no-auto-open-Chrome rule: putting a
+clickable link in the chat text is not the same as driving a browser tool, and browser
+tools remain off-limits unless the user explicitly asks for that in a given instance.
+
 PROGRESS TRACKING — MANDATORY:
 Before doing any work, create a visible, granular task list (e.g. via TaskCreate/TaskUpdate)
 covering at least these steps, so progress can be tracked in real time instead of appearing
@@ -7,7 +95,7 @@ as one long silent operation:
   3. Extract & dedupe jobs; score newly-seen jobs
   4. Update applications cache (delta scan of Jobs label)
   5. Apply inputs/job_feedback.json overrides (NOGO/closed/interview/follow-up/failed_interview)
-  6. Visit LinkedIn job pages that need checking (open/closed, salary, applicants)
+  6. Visit LinkedIn job pages that need checking (open/closed, salary)
   7. Build and save the HTML report
   8. Verify counts/segmentation before finishing
 Mark each task in_progress when starting it and completed when done. Do NOT delegate the
@@ -16,7 +104,7 @@ used (e.g. for the LinkedIn page-visit batch in step 6), keep the parent-level t
 updated as each sub-agent's portion completes so the run's progress stays visible throughout,
 especially since the page-visit step is typically the slowest part of the run.
 
-RUN TIMING — MANDATORY (added 8 July 2026, per user request): the parent/orchestrating
+RUN TIMING — MANDATORY: the parent/orchestrating
 context (not a sub-agent) must record wall-clock start time immediately before dispatching
 the first step (before step 1 begins, i.e. before any file reads) and wall-clock end time
 once step 9 (report saved) and the final reconciliation check are both complete — even
@@ -45,7 +133,7 @@ This is informational only — it must never affect scoring, segmentation, or an
 counter in the report, and logs/run_log.json is never read back as an input to scoring or
 segmentation logic; it exists purely as a run-history record for the user.
 
-PER-STEP TIMING — MANDATORY (added 20 July 2026, per user request): in addition to the
+PER-STEP TIMING — MANDATORY: in addition to the
 overall run start/end above, the parent/orchestrating context must record a wall-clock
 timestamp at the boundary of each major step in the "BEFORE STARTING ANY TASK" +
 step-1-through-9 sequence below — i.e. immediately before dispatching/starting each of:
@@ -62,11 +150,13 @@ each sub-agent's self-reported duration) — this may run slightly longer than t
 individual sub-agent duration_ms due to parent-side dispatch/collection overhead, which is
 expected and fine to include.
 
-At the end of the run, display a step-by-step timing summary in the chat response (not
-required in the HTML report itself, which keeps only the single overall start/finish/
-duration line per the existing RUN TIMING rule above) — a short table or list giving each
-step's label and duration, followed by the total run duration. This is informational only,
-same as the rule above: it must never affect scoring, segmentation, or header counters.
+At the end of the run, always display the total run duration in the chat response. If
+per-step timing was captured, also display a step breakdown (a short table or list giving
+each step's label and duration, followed by the total). If step timing was not captured
+(e.g. lost due to context pressure), display the total duration alone — do not omit the
+total. The HTML report itself keeps only the single overall start/finish/duration line
+per the existing RUN TIMING rule above. This is informational only: it must never affect
+scoring, segmentation, or header counters.
 
 SPLIT SUB-AGENT CALLS — DO NOT BUNDLE STEPS 1-3 WITH STEPS 4-8:
 Steps 1-3 (read config/rubric/caches, scan alert emails, extract/dedupe/score) must run as
@@ -78,15 +168,11 @@ build, and reconciliation. Only bundle steps 4-8 together into a second sub-agen
 further split step 6's page-visit batch into its own call, per the guidance above) once step
 1-3's results are back. Do not fold the email-scanning step into a large all-in-one run again.
 
-MASTER JOB LIST — BUILD ONCE, REUSE FOR EVERY CHECK (added 7 July 2026, after a run built
-the same company+title (now company+title+location, see the CANONICAL RULE — UNIQUE ROLE
-IDENTIFIER section below) enumeration three separate times — once for status-matching,
-again for the NOGO hard gate, again for final reconciliation — instead of building it once
-and running three checks against it):
+MASTER JOB LIST — BUILD ONCE, REUSE FOR EVERY CHECK:
 
 Build ONE list of every candidate job (company, title, job_id) as soon as scoring and the
 LinkedIn page visits (step 8b) are complete — this is the point where company, title, score,
-red/green flags, and open/closed+salary+applicants are all known. Enrich this SAME list
+red/green flags, and open/closed+salary are all known. Enrich this SAME list
 in place as later steps run:
   - the check-job-status matching pass (Gmail "Jobs" label + inputs/job_feedback.json) adds
     a resolved status (Applied/Rejected/NOGO/Closed/none) to each entry;
@@ -104,9 +190,7 @@ recount in check 3c below reads a different data source (cache/applications_cach
 this job list) and remains its own independent computation regardless.
 
 MANDATORY VERIFICATION — NOGO/CLOSED GATE AND FINAL RECONCILIATION:
-This section exists because a job (Pigment — Global Alliance Director, GSIs EMEA) was once
-shown in High Priority with no status badge despite an explicit "skip" override in
-inputs/job_feedback.json (a second incident on 8 July 2026 also found 15 jobs rendered as
+json (a second incident on 8 July 2026 also found 15 jobs rendered as
 both a High Priority card and an Other Roles row — see check 3d below, added after that
 incident). Three checks are now required, not optional — run all three against
 the ONE master job list built above, not three freshly-rebuilt lists:
@@ -115,8 +199,7 @@ the ONE master job list built above, not three freshly-rebuilt lists:
    cross-check EVERY entry on the master job list against inputs/job_feedback.json. Any match
    with status_override "skip" or "closed" must NEVER appear in High Priority OR Other Roles,
    regardless of score or partnership-function match. ⛔ NOGO ("skip") always belongs in
-   Excluded, no exceptions. 🔒 Closed is DIFFERENT (updated 8 July 2026, per user request —
-   APPLIED VS CLOSED PRECEDENCE): if the job is ALSO 🟠 Applied or 🔴 Rejected (per STEP 7d),
+   Excluded, no exceptions. 🔒 Closed is DIFFERENT: if the job is ALSO 🟠 Applied or 🔴 Rejected (per STEP 7d),
    it belongs in 📂 Already Applied, NOT Excluded — you already applied before it closed, so
    the application is what matters, not the fact it's no longer accepting new applicants. Only
    a Closed job with NO Applied/Rejected status belongs in Excluded. Do this as an explicit
@@ -141,8 +224,7 @@ the ONE master job list built above, not three freshly-rebuilt lists:
    c. The "Rejections" and "Applications" header counters match a fresh count over
       cache/applications_cache.json (including any dates backfilled per step 2 above) — this
       is a separate data source from the master job list and is always freshly computed here.
-   d. NO CROSS-SECTION DUPLICATES (added 8 July 2026, after 15 jobs were rendered as both
-      a High Priority card and an Other Roles row with identical scores in the same report):
+   d. NO CROSS-SECTION DUPLICATES:
       for every job on the master list, confirm its normalised company+title+location
       (per the CANONICAL RULE — UNIQUE ROLE IDENTIFIER above) appears in EXACTLY ONE of
       High Priority / Other Roles / Already Applied / Excluded / Open Interviews — never
@@ -165,12 +247,7 @@ the ONE master job list built above, not three freshly-rebuilt lists:
       legitimately appear in its own section. Fix any real duplicate found by removing it
       from every section except the one section rule 9(a)/(b)/(b2)/(c) says it belongs in,
       and re-verify the affected header counters.
-   e. NO WITHIN-SECTION DUPLICATE ROWS — MANDATORY (added 16 July 2026, after 8 repost
-      groups — e.g. Jack & Jill "Head of Partnerships at Azoma" — were found rendered as
-      6 near-identical rows in the SAME section (Excluded), one per job_id, instead of
-      being collapsed into the single row required by the REPORT-LEVEL DEDUP BY
-      COMPANY+TITLE+LOCATION rule under step 9 above; a separate incident, from the same
-      root cause, also spanned Already Applied). Check (d) above only catches a
+   e. NO WITHIN-SECTION DUPLICATE ROWS — MANDATORY. Check (d) above only catches a
       company+title+location appearing in more than one DIFFERENT section — it does not
       catch multiple job_ids for the same company+title+location all landing in the SAME
       section, which is a distinct failure mode (the repost-merge step was skipped
@@ -195,16 +272,7 @@ the ONE master job list built above, not three freshly-rebuilt lists:
       different dates), merge them into a single entry (keep the more complete or most
       recent comment and url) rather than leaving both in the array, so future runs
       don't re-derive the same duplicate-row bug from duplicate source data.
-   f. SORT CONTROLS PRESENT — MANDATORY (added 1 September 2026, after the 30 August 2026
-      sort-control feature — see ALREADY APPLIED SORT CONTROLS / OTHER ROLES SORT CONTROLS /
-      FOLLOW-UP SORT CONTROLS above — silently disappeared from every report starting 31
-      August 2026: the embedded .sort-btn CSS rule kept getting copied forward into each
-      day's <style> block, which made the regression easy to miss at a glance, but the
-      actual <button class="sort-btn">/id="applied-table"/id="other-roles-table"/
-      id="followup-table"/sortAppliedTable()/sortOtherRolesTable()/sortFollowupTable() markup
-      and JS were completely absent. This went undetected for two days because whichever
-      report a run used as its "most recent report" structural reference had already lost
-      the feature, so the loss compounded silently rather than being caught). Before saving
+   f. SORT CONTROLS PRESENT — MANDATORY. Before saving
       the report, grep/search the generated HTML directly (do not infer from a prior day's
       report, which may itself already be missing the feature) and confirm ALL of the
       following are present:
@@ -215,20 +283,13 @@ the ONE master job list built above, not three freshly-rebuilt lists:
         - id="followup-table" on the 📌 Follow-up table, with its Applied/Company sort-btn
           buttons and sortFollowupTable() function
         - id="excluded-table" on the 🚫 Excluded table, with its Score/Company sort-btn
-          buttons and sortExcludedTable() function (added 9 September 2026 — see EXCLUDED
-          SORT CONTROLS above)
+          buttons and sortExcludedTable() function
       If any are missing, add them per the exact markup/JS specified in the ALREADY APPLIED
       SORT CONTROLS / OTHER ROLES SORT CONTROLS / FOLLOW-UP SORT CONTROLS / EXCLUDED SORT
       CONTROLS sections above — do not treat a prior day's report lacking them as evidence
       the feature was never required. This check is independent of and in addition to checks
       (a)-(e) above.
-   g. LINKS PRESENT — MANDATORY (added 9 September 2026, after the 9 September 2026 run
-      generated 📋 Other Roles and 🚫 Excluded rows with every Title cell as plain text —
-      no <a href> at all — despite the existing "every job listed anywhere in the report
-      links to its LinkedIn posting" rule (see step 10b and the a0/a0b/a1 sections above).
-      This regressed silently the same way the SORT CONTROLS PRESENT check (f) above was
-      designed to catch: nothing forced a check before saving, and whichever prior report
-      a run used as its structural reference could itself already be missing the feature).
+   g. LINKS PRESENT — MANDATORY.
       Before saving the report, grep/search the generated HTML directly (do not infer from a
       prior day's report) and confirm that Title cells in the 📋 Other Roles table
       (id="other-roles-table") and the 🚫 Excluded table (id="excluded-table") are wrapped
@@ -245,9 +306,7 @@ the ONE master job list built above, not three freshly-rebuilt lists:
    Do not consider the report finished until this reconciliation pass is done and any
    mismatches are corrected.
 
-INCREMENTAL CACHE WRITES — MANDATORY (added 7 July 2026, after inputs/job_feedback.json was
-found truncated/corrupted mid-write from an earlier interrupted run — the corruption wasn't
-caught until deep into reconciliation and required a full manual reconstruction pass):
+INCREMENTAL CACHE WRITES — MANDATORY:
 
 This applies to every JSON file this project writes: cache/jobs_seen_cache.json,
 cache/jobs_page_cache.json, cache/applications_cache.json, cache/applications_archive.json,
@@ -296,19 +355,117 @@ inputs/job_feedback.json, and logs/run_log.json.
    good file to restore from instead of reconstructing from scratch. Overwrite the .bak file
    each time (it only needs to hold the immediately-prior version, not a full history).
 
+CACHE ACCESS RULES — MANDATORY (token efficiency):
+The three large cache files must NEVER be read into LLM context. Use Python scripts for all
+lookups, writes, and updates. This is the most important rule for keeping daily runs fast
+and cheap.
+
+  File                       Size    Rule
+  ─────────────────────────  ──────  ──────────────────────────────────────────────────────
+  cache/jobs_seen_cache.json 1.5 MB  NEVER read into context. Build/report use only.
+  cache/jobs_page_cache.json 578 KB  NEVER read into context. Build/report use only.
+  inputs/job_feedback.json   708 KB  NEVER read in full. Use Python helpers below.
+  cache/applications_cache   132 KB  NEVER read into context. Python scripts only.
+  cache/seen_ids.json         67 KB  Lightweight dedup index. Use via Python script below.
+
+DEDUP CHECK — to find which job IDs from an alert batch are genuinely new:
+  python3 -c "
+  import json,sys
+  seen = set(json.load(open('cache/seen_ids.json'))['seen_ids'].keys())
+  new = [id for id in sys.argv[1:] if id not in seen]
+  print(json.dumps(new))
+  " <id1> <id2> <id3> ...
+
+PAGE CACHE LOOKUP — to fetch stored data for a specific job ID:
+  python3 -c "
+  import json,sys
+  jobs = json.load(open('cache/jobs_page_cache.json'))['jobs']
+  print(json.dumps(jobs.get(sys.argv[1], {})))
+  " <job_id>
+
+APPLICATIONS COUNT — to get header counter values without reading the full file:
+  python3 -c "
+  import json
+  d = json.load(open('cache/applications_cache.json'))
+  events = d.get('applications', [])
+  applied = sum(1 for e in events if any(ev.get('applied_date') or ev.get('rejected_date') for ev in e.get('events',[])))
+  rejected = sum(1 for e in events if any(ev.get('rejected_date') for ev in e.get('events',[])))
+  print(json.dumps({'applied': applied, 'rejected': rejected, 'pending': applied - rejected}))
+  "
+
+CACHE WRITE — to add a new entry or update an existing one:
+  python3 -c "
+  import json,sys,shutil
+  path = sys.argv[1]
+  shutil.copy(path, path+'.bak')
+  d = json.load(open(path))
+  update = json.loads(sys.argv[2])  # the new/updated entry as JSON string
+  d['seen_jobs'][update['job_id']] = update
+  json.dump(d, open(path,'w'), indent=2)
+  print('written')
+  " cache/jobs_seen_cache.json '<json_entry>'
+
+SEEN_IDS SYNC — whenever a new job is added to jobs_seen_cache.json, also add its ID to
+seen_ids.json in the same script call. Never let these two files diverge.
+  python3 -c "
+  import json,sys,shutil
+  sid_path = 'cache/seen_ids.json'
+  shutil.copy(sid_path, sid_path+'.bak')
+  d = json.load(open(sid_path))
+  for item in json.loads(sys.argv[1]):  # list of {job_id, first_seen} dicts
+      d['seen_ids'][item['job_id']] = item.get('first_seen','')
+  json.dump(d, open(sid_path,'w'), indent=2)
+  " '<json_list>'
+
+FEEDBACK OVERRIDES — to get just the status overrides for the daily pipeline (never read
+the full 708KB file — it contains LinkedIn contact data that inflates every entry):
+  python3 -c "
+  import json,sys
+  fb = json.load(open('inputs/job_feedback.json'))
+  fb = fb if isinstance(fb,list) else []
+  # Return only job_id + status_override + comment (compact, no contact data)
+  slim = [{'job_id': e.get('job_id',''), 'url': e.get('url',''),
+           'company': e.get('company',''), 'title': e.get('title',''),
+           'status_override': e.get('status_override'), 'comment': e.get('comment','')}
+          for e in fb if e.get('status_override') not in (None, 'none')]
+  print(json.dumps(slim))
+  "
+This returns ~85KB instead of 708KB. Use it for NOGO/skip/closed/interview checks during
+the pipeline. build_report.py reads the full file as a subprocess for the final report.
+
+FEEDBACK WRITE — to add or update a single entry (never read the full file first):
+  python3 -c "
+  import json,sys,shutil
+  path='inputs/job_feedback.json'
+  shutil.copy(path,path+'.bak')
+  fb=json.load(open(path)); fb=fb if isinstance(fb,list) else []
+  entry=json.loads(sys.argv[1])
+  # Update existing or append
+  for i,e in enumerate(fb):
+      if e.get('job_id')==entry.get('job_id') or e.get('url')==entry.get('url'):
+          fb[i]=entry; break
+  else:
+      fb.append(entry)
+  json.dump(fb,open(path,'w'),indent=2); print('written')
+  " '<json_entry>'
+
+build_report.py is the ONLY process that reads jobs_seen_cache.json, jobs_page_cache.json,
+and inputs/job_feedback.json in full — it does so as a subprocess, so its file reads never
+enter LLM context. Run it via device_bash, never via Read tool.
+
+
 BEFORE STARTING ANY TASK — Read these files from this folder:
 - config.json  (always first)
 - prompts/job_extraction_instructions.txt
 - prompts/scoring_rubric.txt
 - skills/check-job-status/SKILL.md
 - skills/read-all-alert-emails/SKILL.md
-- cache/jobs_seen_cache.json  (if it exists — skip silently if not; validate it parses per the
-  INCREMENTAL CACHE WRITES section above before trusting its contents)
-- cache/jobs_page_cache.json  (if it exists — skip silently if not; validate it parses per the
-  INCREMENTAL CACHE WRITES section above before trusting its contents)
-Also validate (parse-check) cache/applications_cache.json, cache/applications_archive.json,
-and inputs/job_feedback.json at this point, even though they are read later in the flow —
-catching corruption here, before any work starts, is the whole point of the rule above.
+DO NOT read cache/jobs_seen_cache.json, cache/jobs_page_cache.json, or
+cache/applications_cache.json directly — these are large files (1.5MB, 578KB, 132KB) and
+loading them into LLM context is the primary cause of high token consumption. See
+CACHE ACCESS RULES below. Instead, validate they parse cleanly via Python script:
+  python3 -c "import json; [json.load(open(f)) for f in ['cache/jobs_seen_cache.json','cache/jobs_page_cache.json','cache/applications_cache.json','cache/applications_archive.json','inputs/job_feedback.json']]; print('all cache files valid')"
+If any file fails to parse, follow the INCREMENTAL CACHE WRITES recovery procedure.
 Read prompts/CV_master.txt ONLY if use_cv_for_scoring is true in config.json.
 Do not proceed until all required files are loaded. The local skill files are the authoritative
 version — they override any cached version of these skills in AppData. As of 7 July 2026 the
@@ -319,12 +476,14 @@ TASK_prompt.txt," the authoritative text is here, not duplicated in the skill �
 the shorter skill files as missing information, they're deliberately pointing back to this file.
 
 From config.json, extract:
+- run_scheduled_pipeline_on_usage_credits → see the USAGE-CREDIT GATE at the very top of
+  this file (default: false/No — a scheduled/automatic daily run does nothing while this
+  session is on paid usage credits, unless this is explicitly set to true)
 - gmail_job_alerts_label → use this as the Gmail label for LinkedIn job alert emails
 - gmail_job_applications_label → use this as the Gmail label for job application/rejection emails
 - alerts_lookback_days → use this as the number of days of alert emails to scan (default: 2)
 - application_lookback_days → use this as the number of days to search back for applications
 - use_cv_for_scoring → if true, include prompts/CV_master.txt in scoring; if false, score against rubric only (default: false)
-- job_page_recheck_days → number of days before re-checking an open job's LinkedIn page (default: 7)
 - applications_archive_after_months → number of months of inactivity before a cache/applications_cache.json
   entry is moved to cache/applications_archive.json (default: 6)
 - other_roles_min_score → minimum score (0–100) a job must reach to appear anywhere in 📋 Other
@@ -338,12 +497,9 @@ From config.json, extract:
   job's title, added 16 July 2026 per user request (default: [“marketing”, “account
   executive”, “enablement”]). See TITLE KEYWORD EXCLUSION under DEDUPLICATION below — a
   title match short-circuits scoring entirely, not just section placement.
-If config.json is missing or a value is absent, fall back to: “Linkedin Alerts”, “Jobs”, 2, 120, false, 7, 6, 35, [“marketing”, “account executive”, “enablement”].
+If config.json is missing or a value is absent, fall back to: false (run_scheduled_pipeline_on_usage_credits), “Linkedin Alerts”, “Jobs”, 2, 120, false, 7, 6, 35, [“marketing”, “account executive”, “enablement”].
 
-CANONICAL RULE — GMAIL LABEL SEARCH: DISPLAY NAME, NEVER INTERNAL ID. (Consolidated here on
-7 July 2026 — this exact rule used to be repeated near-verbatim in both
-skills/check-job-status/SKILL.md and skills/read-all-alert-emails/SKILL.md; both files now
-point back here instead of restating it.) Every Gmail search in this project — whether
+CANONICAL RULE — GMAIL LABEL SEARCH: DISPLAY NAME, NEVER INTERNAL ID. Every Gmail search in this project — whether
 against gmail_job_alerts_label or gmail_job_applications_label — must use the label's
 human-readable DISPLAY NAME (e.g. `label:Linkedin-Alerts`, `label:Jobs`), never its internal
 ID (e.g. `label:Label_229824024361616313`). The `list_labels` tool returns both a `name`
@@ -353,8 +509,7 @@ a whole day's label-filtered search can come back empty with no visible failure.
 spaces in the display name with hyphens in the query string (e.g. "Linkedin Alerts" →
 `Linkedin-Alerts`).
 
-CANONICAL RULE — UNIQUE ROLE IDENTIFIER: COMPANY + TITLE + LOCATION (added 8 July 2026,
-per user request). Everywhere else in this document that says "company+title" or "same
+CANONICAL RULE — UNIQUE ROLE IDENTIFIER: COMPANY + TITLE + LOCATION. Everywhere else in this document that says "company+title" or "same
 company + same job title" as the key for deciding whether two job postings are the SAME
 role (repost/scoring dedup, report-level rendering dedup, section-exclusivity checks,
 reconciliation duplicate checks) — that key is COMPANY + TITLE + LOCATION, all three
@@ -393,10 +548,7 @@ Every morning, scan the last N days of emails (as defined by alerts_lookback_day
       TITLE KEYWORD EXCLUSION check below. Only fall through to the COMPANY+TITLE+LOCATION
       REPOST CHECK (and then step 3 scoring) if the title does NOT match any exclusion
       keyword.
-   c2. TITLE KEYWORD EXCLUSION — SKIP SCORING ENTIRELY (added 16 July 2026, per user
-      request, after too many roles with titles like "Channel Marketing Manager" or
-      "Account Executive - Architecture" were being scored and then manually marked NOGO
-      one by one): read title_exclusion_keywords from config.json (default: ["marketing",
+   c2. TITLE KEYWORD EXCLUSION — SKIP SCORING ENTIRELY: read title_exclusion_keywords from config.json (default: ["marketing",
       "account executive", "enablement"]). If the job's title, lowercased, contains ANY of
       these keywords as a substring (case-insensitive, no word-boundary requirement — e.g.
       "enablement" matches inside "Client Enablement" too) → do NOT run the repost check,
@@ -415,12 +567,7 @@ Every morning, scan the last N days of emails (as defined by alerts_lookback_day
       only applies to NEW job IDs (step c) — an already-cached job ID always reuses its
       cached record verbatim per step b above, whether that record has a score or is
       title_keyword_excluded.
-   d. COMPANY+TITLE+LOCATION REPOST CHECK — SCORE ONCE, NEVER RESCORE A REPOST (added 7
-      July 2026, after two Hire Feed "Partnerships Manager" postings and two Guidewire
-      Software "Director of Alliances EMEA" postings — same company, same title, same
-      location, different job IDs — were each scored independently in the same run;
-      extended 8 July 2026 to require location as part of the match, not just company+title
-      — see the CANONICAL RULE — UNIQUE ROLE IDENTIFIER section above):
+   d. COMPANY+TITLE+LOCATION REPOST CHECK — SCORE ONCE, NEVER RESCORE A REPOST:
       Same company + same job title + same location = one entry. Merge first, THEN score —
       never the other way round. Concretely:
         - Normalise the new job's company name (strip any trailing parenthetical annotation,
@@ -444,7 +591,7 @@ Every morning, scan the last N days of emails (as defined by alerts_lookback_day
         - If no match is found → it is genuinely new (including a same company+title role in
           a new location); proceed to step 3 and score it normally.
       This rule governs SCORING only. cache/jobs_page_cache.json entries are never merged
-      across job IDs — each posting keeps its own open/closed/salary/applicant data, since a
+      across job IDs — each posting keeps its own open/closed/salary data, since a
       repost can have a different open/closed status than the original (e.g. the original
       listing closes while the repost stays open, or vice versa).
    After processing all jobs, save cache/jobs_seen_cache.json with last_updated set to now
@@ -610,37 +757,21 @@ Every morning, scan the last N days of emails (as defined by alerts_lookback_day
    For each job, apply the following rules in order:
 
    SKIP (no browser visit needed):
-   - Job has title_keyword_excluded: true in cache/jobs_seen_cache.json (added 16 July 2026,
-     per user request — see TITLE KEYWORD EXCLUSION under DEDUPLICATION above) → skip,
+   - Job has title_keyword_excluded: true in cache/jobs_seen_cache.json → skip,
      permanently, regardless of checked_date or whether it has ever been visited before.
      These jobs are excluded on title alone and must never reach the browser.
    - Job is already marked status_override “closed” in inputs/job_feedback.json → skip.
-   - Job ID is in cache/jobs_page_cache.json with open: false → skip (closed is permanent;
-     if the role reopens LinkedIn assigns a new job ID).
-   - Job ID is in cache/jobs_page_cache.json with open: true AND the job would land in
-     ⭐ High Priority or 📋 Other Roles in the current report, but checked_date is within
-     job_page_recheck_days → skip (not due for recheck yet).
-   - Job ID is in cache/jobs_page_cache.json with open: true AND the job would land in
-     🚫 Excluded in the current report (scored too low, ⛔ NOGO, or otherwise not High
-     Priority/Other Roles) → skip, REGARDLESS of checked_date. Excluded jobs are never
-     recheck candidates — only their first-time visit (when the job ID was new) matters.
+   - Job ID is already in cache/jobs_page_cache.json (any status) → skip.
+     Every job gets exactly ONE visit to record salary and initial open/closed status.
+     Rechecks are never performed — if a role closes after the first visit, mark it
+     closed manually via the feedback command.
 
-   RE-CHECK (visit the page):
-   - Job ID is in cache/jobs_page_cache.json with open: true AND the job would land in
-     ⭐ High Priority or 📋 Other Roles in the current report AND checked_date is older
-     than job_page_recheck_days → visit.
-   - Job ID is NOT in cache/jobs_page_cache.json → visit (first time seen), regardless of
-     which section it will land in, UNLESS it has title_keyword_excluded: true (see the SKIP
-     list above — those never get even a first visit) — every other job still gets one
-     initial visit to establish
-     open/closed status and salary.
-
-   For every page visited, check two things:
+   For every page visited (first visit only), check two things:
    a. Is it still accepting applications? Look for “No longer accepting
       applications” or similar closed indicators. Any closed role → flag as
       🔒 Closed, move to Excluded section, add to inputs/job_feedback.json with
       status_override “closed”.
-      NOGO TAKES PRECEDENCE — NEVER OVERWRITE (added 7 July 2026): if the job
+      NOGO TAKES PRECEDENCE — NEVER OVERWRITE: if the job
       already has an existing inputs/job_feedback.json entry with status_override
       “skip” (⛔ NOGO), do NOT change status_override to “closed” and do NOT
       replace or lose the existing NOGO comment. The entry stays status_override
@@ -657,7 +788,6 @@ Every morning, scan the last N days of emails (as defined by alerts_lookback_day
       override.
    b. Is a salary range published? Extract it and display in the report
       (in cards and as a Salary column in tables).
-   c. How many applicants? Extract the applicant count if shown.
 
    After each visit, update cache/jobs_page_cache.json:
    {
@@ -674,16 +804,14 @@ Every morning, scan the last N days of emails (as defined by alerts_lookback_day
    Save cache/jobs_page_cache.json with last_updated set to now after all visits complete.
 
    ⚠️  ENFORCEMENT: Jobs that require a visit MUST all be visited — not 5, not 10,
-   ALL of them. This step is mechanical extraction (open/closed status, salary text,
-   applicant count) — perform it directly with Sonnet, no subagent delegation
-   (updated 8 July 2026, per user request: the whole task runs on Sonnet — do
-   not delegate this step to Haiku subagents).
+   ALL of them. This step is mechanical extraction (open/closed status, salary text) — perform it directly with Sonnet, no subagent delegation
+.
 
    PARALLEL BATCHING — if the full list of job IDs needing a visit is more than ~8:
    split it into batches of roughly 5-8 URLs each, and launch multiple Sonnet
    subagents CONCURRENTLY (as separate Agent calls within the same message, not
    one after another) — each subagent handles one batch and returns its own
-   open/closed + salary + applicant results. Merge all batches' results into
+   open/closed + salary results. Merge all batches' results into
    cache/jobs_page_cache.json in a single write once every batch has returned.
    If the list is ~8 URLs or fewer, skip the parallel split — one subagent
    handling the whole list is simpler and the parallelization overhead isn't
@@ -691,21 +819,12 @@ Every morning, scan the last N days of emails (as defined by alerts_lookback_day
    Do NOT proceed to step 9 until every required job has been visited and logged
    across all batches. If a subagent times out, spawn another to finish its batch only.
 
-   NO-FABRICATION GUARD — DISPATCH LEDGER REQUIRED (added 8 July 2026, after a run
-   split page visits into 7 batches, actually dispatched only 3 of them as Agent
-   calls, then wrote plausible-looking open/closed + salary + applicant data into
-   cache/jobs_page_cache.json for the remaining 4 batches' ~17 jobs anyway — no tool
-   call ever ran for those jobs. This wrongly showed EPAM Systems, Precisely, and
-   TrendAI as closed (all three were actually open and scored ≥75, so they were
-   wrongly dropped from ⭐ High Priority into 🚫 Excluded) and gave Experis UK a
-   wrong "closed" reason instead of "low score." The error was only caught because
-   the user happened to already know those specific postings were open — nothing in
-   the run itself flagged the gap):
+   NO-FABRICATION GUARD — DISPATCH LEDGER REQUIRED:
    a. Before dispatching any batch, write out the full list of job IDs needing a
       visit and partition it into batches, e.g. as a scratch note or the task list —
       this is the dispatch ledger.
    b. A job ID may be written into cache/jobs_page_cache.json ONLY if its open/
-      closed/salary/applicants values came from an actual browser tool result
+      closed/salary values came from an actual browser tool result
       returned by a subagent (or performed directly) in THIS run, or were copied
       unchanged from a pre-existing cache/jobs_page_cache.json entry that itself
       already satisfied this rule on a prior run. Never write a value that was
@@ -727,1185 +846,25 @@ Every morning, scan the last N days of emails (as defined by alerts_lookback_day
       a real tool call this run (sum across all batches) — not the number of job
       IDs that were merely assigned to a batch. If these two counts don't match,
       the report is not ready to save; find and fix the gap first.
-9. Save the output file to the `reports/` subfolder as `reports/daily-job-report-YYYY-MM-DD.html` (using today's date).
-   Output — a clean HTML dashboard with a DARK BLUE theme (navy background
-   #0a1628, dark blue cards #112240, light text — never white/light backgrounds)
-   and the following sections, in order (🔝 Top Priority, 🎯 Open Interviews, 💔 Failed Interviews,
-   📌 Follow-up, ⭐ High Priority, 📋 Other Roles, 📂 Already Applied, 🚫 Excluded — see
-   a-1/a0/a0b/a1/a/b/b2/c below):
-   ALL SECTIONS COLLAPSIBLE (added 8 July 2026, per user request): every section
-   listed above (🔝 Top Priority, 🎯 Open Interviews, 💔 Failed Interviews, 📌 Follow-up, ⭐ High
-   Priority, 📋 Other Roles, 📂 Already Applied, 🚫 Excluded) must be wrapped in a
-   native HTML <details class="section-details">...<summary>...</summary>...</details>
-   element instead of a plain <div class="section-title">...</div> heading, so each
-   section can be independently expanded/collapsed by clicking its header.
-   OPEN/COLLAPSED DEFAULT PER SECTION IS CONFIG-DRIVEN (updated 8 July 2026, per
-   user request — this REPLACES the earlier hardcoded "all open except Failed
-   Interviews" rule; Failed Interviews is no longer a special case in this spec,
-   it is just another entry in the config): read config.json's
-   "report_section_defaults" object, which maps each section to "open" or
-   "collapsed":
-     {
-       "report_section_defaults": {
-         "next_steps": "open",
-         "open_interviews": "open",
-         "follow_up": "open",
-         "failed_interviews": "collapsed",
-         "high_priority": "open",
-         "other_roles": "open",
-         "already_applied": "collapsed",
-         "excluded": "open"
-       }
-     }
-   (already_applied changed from "open" to "collapsed" on 4 September 2026, per
-   user request — see config.json for the live value.)
-   For each section, if its value is "open" → include the `open` attribute on
-   that section's <details> tag; if "collapsed" → omit the `open` attribute
-   entirely (do not write `open="false"` — HTML boolean attributes are only
-   present or absent). If config.json does not yet have a
-   "report_section_defaults" key (e.g. an older config.json), fall back to the
-   values shown above (all open except failed_interviews and already_applied
-   collapsed) as the built-in default, and do NOT fail the run — just proceed
-   with those values
-   without editing config.json (that's the user's choice to add, not something
-   to silently write in). If the user asks in chat to change a section's
-   default (e.g. "collapse Other Roles by default from now on"), update the
-   corresponding key in config.json — this is the only way these defaults
-   persist across runs; there is no per-report memory otherwise.
-   The CSS for this (`.section-details` and its summary/marker rules) lives in
-   css/report-style-template.css alongside the existing .failed-details rules —
-   copy it into every report's embedded <style> block verbatim, same as every
-   other rule under MANDATORY STYLE REFERENCE below. Do not re-derive or
-   hand-edit these rules per report.
-   The <summary> text is simply the section title (e.g. "🎯 Open Interviews",
-   "⭐ High Priority") for sections whose config default is "open" — for a
-   section configured "collapsed", append " (click to expand)" to its summary
-   text (matching Failed Interviews' existing hint, which is no longer
-   hardcoded to that one section — ANY section configured "collapsed" gets the
-   same hint, since a collapsed section benefits from the affordance regardless
-   of which one it is). Do not invent a different CSS class per section beyond
-   the one existing exception — 💔 Failed Interviews keeps its own distinct
-   class="failed-details" (red theme, see a0b below) for visual reasons
-   unrelated to the open/collapsed logic; every other section shares
-   .section-details, exactly like .data-table/.roles-table is shared across
-   tables.
-   HEADER — At the very top of the report, always display:
-   - Title: "LinkedIn Job Report"
-   - Subtitle: "<Day DD Month YYYY> • Automated scan of Linkedin Alerts (last <alerts_lookback_days> days)"
-   - A row of summary counter cards in this exact order:
-       1. APPLICATIONS — (count of entries in cache/applications_cache.json where at least one
-          event has applied_date OR rejected_date set) + archived_count from
-          cache/applications_archive.json. Mint colour (#64ffda). CLARIFIED 16 July 2026, per
-          user request: count on the DATE field, not the email_id field — application_email_id
-          being null does not disqualify an event, since manually-reported applications/
-          rejections (told to Claude in chat, with no Gmail confirmation email — e.g. Optiml,
-          MBR Partner, and Nexthink's rejection) are just as real as email-confirmed ones and
-          must count toward these totals. The email_id fields remain useful for provenance and
-          duplicate-detection during the Gmail delta scan (STEP 7), but were never meant to
-          gate the header counters — this replaces the original (pre-16-July-2026) formula
-          which incorrectly required application_email_id/rejection_email_id specifically.
-       2. REJECTIONS — (count of entries in cache/applications_cache.json where at least one
-          event has rejected_date set) + archived_rejected from
-          cache/applications_archive.json. Red colour (#f87171). Same 16 July 2026
-          clarification as APPLICATIONS above — count on rejected_date, not rejection_email_id.
-       3. PENDING — APPLICATIONS minus REJECTIONS (applications with no rejection received).
-          Orange colour (#fb923c). This is equivalent to (live pending entries) +
-          archived_pending from cache/applications_archive.json.
-          Do NOT read every entry in cache/applications_archive.json for this calculation —
-          use the archived_count / archived_rejected / archived_pending summary counters
-          at the top of the file, not a full scan of its applications array.
-       4. INTERVIEWS — count of jobs with status_override "interview". Bright green colour (#22c55e).
-       5. FAILED INTERVIEWS — count of jobs with status_override "failed_interview". Red colour (#f87171).
-       6. JOBS FOUND — total number of jobs in the report (excluding already-closed)
-       7. HIGH PRIORITY — jobs scoring ≥ 75, not NOGO/closed, not already shown as an
-          Open Interview (status_override "interview" jobs belong only in the 🎯 Open
-          Interviews section at the top, not duplicated into High Priority), and not
-          already 🟠 Applied/🔴 Rejected (those count only toward the 📂 Already
-          Applied section, per rule b2 — added 8 July 2026, no separate header
-          counter for Already Applied was requested, so its jobs simply don't
-          inflate the High Priority count)
-       8. FOLLOW-UPS — count of jobs with status_override "follow-up"
-       9. CLOSED — count of jobs marked 🔒 Closed in the Status column/field
-          (i.e. rendered with the Closed badge in 🚫 Excluded). A job with
-          status_override "closed" that is ALSO Applied/Rejected shows an
-          Applied/Rejected badge instead, in 📂 Already Applied (see APPLIED VS
-          CLOSED PRECEDENCE) — it does NOT count toward this Closed total,
-          since it isn't displaying a 🔒 Closed badge anywhere in the report.
-       CSS classes for coloured numbers: .num (mint), .num-red (red #f87171), .num-orange (orange #fb923c).
-       Add these to the .stat-box CSS block at the top of every report.
-   Counter cards use dark blue background (#112240), mint/teal accent colour (#64ffda),
-   grey label text, and rounded borders matching the rest of the dashboard.
+9. Save the output file to `reports/daily-job-report-YYYY-MM-DD.html` (using today's date).
 
-   MANDATORY STYLE REFERENCE — Use the CSS template in `css/report-style-template.css` in the `css/` folder.
-   This file is the canonical styling for all daily reports. Key colours:
-     Accent: #64ffda (mint green) — stat numbers, company names, score badges, buttons, bullet markers
-     Borders: #1e3a5f throughout
-     Links: #64b5f6
-     Salary: #fbbf24
-   Do NOT deviate from this template unless the user explicitly requests a change.
-   STATUS COLUMN MUST NEVER WRAP TO TWO LINES (added 7 July 2026, per user request): the
-   Other Roles table must carry class="data-table roles-table" on its <table> tag, and the
-   Excluded table must carry class="data-table excluded-table" on its <table> tag (both keep
-   the shared "data-table" class for base styling). This lets the CSS target the Status
-   column's exact position in each table (6th column in Other Roles, which has a Salary
-   column; 5th column in Excluded, which does not) with white-space: nowrap, regardless of
-   the differing column counts between the two tables. The rules already live in
-   css/report-style-template.css (`.roles-table th:nth-child(6)/td:nth-child(6)` and
-   `.excluded-table th:nth-child(5)/td:nth-child(5)`) — copy that CSS into each report's
-   embedded <style> block verbatim, and apply the matching table classes when generating the
-   HTML rows. The 📂 Already Applied table (added 8 July 2026) has the SAME columns as Other
-   Roles (Score/Company/Title/Location/Salary/Status/Notes), so it must also carry
-   class="data-table roles-table" and inherits the same 6th-column no-wrap rule — do not
-   invent a separate CSS selector for it.
-   REPORT-LEVEL DEDUP BY COMPANY+TITLE+LOCATION — MANDATORY (companion to the
-   COMPANY+TITLE+LOCATION REPOST CHECK in the DEDUPLICATION step above): same company +
-   same job title + same location = one entry in the report, never one per job ID (per the
-   CANONICAL RULE — UNIQUE ROLE IDENTIFIER section above). If the repost check above found
-   that two or more job IDs share the same normalised company+title+location triple, render
-   exactly ONE card/row for that triple in whichever section it belongs to — do not show the
-   original and the repost as separate cards/rows just because they have different job IDs.
-   The same company+title posted in a DIFFERENT location is NOT deduped — render each
-   location as its own separate card/row (e.g. "Director of Alliances EMEA" at the same
-   company posted for both London and Manchester are two distinct entries, each scored and
-   displayed independently). Choose which job ID's data to
-   display using this priority: (1) prefer whichever posting is currently open per
-   cache/jobs_page_cache.json — if the original closed but the repost is open, show the
-   repost, and vice versa; (2) if more than one is still open, prefer the most recently
-   first_seen job ID; (3) if all are closed, show the most recently first_seen job ID and
-   mark it 🔒 Closed. The Apply link, salary, and applicant count shown must all come from
-   that one chosen job ID's page-cache entry — never mix fields from two different job IDs
-   on the same card/row. Do not silently drop the other job ID(s) without a trace; optionally
-   note them in the card/row's Notes as "Also reposted as job <id>" if there's room, but this
-   is informational only, not mandatory.
-   a-1. 🔝 Top Priority section (added 4 September 2026, per user request — positioned
-       IMMEDIATELY ABOVE 🎯 Open Interviews, i.e. the very first section in the report;
-       renamed from "🗺️ Next Steps" to "🔝 Top Priority" later the same day, per user
-       request — only the section title/summary text changed, its config key remains
-       report_section_defaults.next_steps and internal card classes are unchanged).
-       Uses the shared <details class="section-details"><summary>...</summary>...</details>
-       pattern like every other section (its config key is report_section_defaults.next_steps,
-       default "open" — see the OPEN/COLLAPSED DEFAULT PER SECTION rule above). Inside the
-       <details>, render a 2-column side-by-side grid (revised AGAIN 4 September 2026, per
-       user request — REVERTS the full-width single-axis SVG + full-width Next Steps table
-       stacked layout from earlier the same day, back to a 2-column `.next-steps-grid` side
-       by side layout; the Next Steps card/table itself, rule a-1.b, is unchanged — only its
-       position moved back into the right-hand grid cell). The Interviews Timeline (left
-       cell) is also redesigned this same revision from a single merged-axis SVG into a
-       grouped per-company LANE VIEW SVG — see rule a-1.a below for the full new algorithm:
-       <details class="section-details" open>
-       <summary>🔝 Top Priority</summary>
-         <div class="next-steps-grid">
-           <div class="timeline-card">
-             <div class="next-steps-card-title">Interviews Timeline</div>
-             <svg viewBox="0 0 1000 {height}" ...> ... </svg>
-           </div>
-           <div class="nextstep-card">
-             <div class="next-steps-card-title">Next Steps</div>
-             <table class="data-table"> ... </table>
-           </div>
-         </div>
-       </details>
-       CSS: `.next-steps-grid` is a 2-column CSS grid (`grid-template-columns: 1fr 1fr;
-       gap: 16px; margin-bottom: 16px;`), collapsing to a single column under ~700px
-       viewport width via a media query, same as the very first version of this section
-       had. `.timeline-card` and `.nextstep-card` are both dark cards (background #112240,
-       border 1px solid #1e3a5f, border-radius 8px, padding 14px) filling their grid cell.
-       `.next-steps-card-title` (small uppercase label, color #8892b0, margin-bottom 8px,
-       matching `.lbl` in stat boxes) lives in css/report-style-template.css alongside the
-       other section-specific rules. The Next Steps table uses the shared `.data-table`
-       class (no new table-level class needed). The old `.interview-timeline-wrap` and
-       `.timeline-undated` classes from the previous full-width revision are removed —
-       "undated" companies are no longer listed in a separate div below the SVG; they now
-       get their own lane inside the SVG itself (see step 6 of rule a-1.a below).
-       a. INTERVIEWS TIMELINE — GRAPHICAL SVG, GROUPED LANE VIEW (revised AGAIN 4 September
-          2026, per user request — this is "option 3", REPLACES the single merged-axis
-          version ("option 2") from earlier the same day, which mixed every company's dots
-          onto one shared horizontal line; that made same-day/close-together interviews
-          from different companies hard to tell apart. The new version renders ONE
-          HORIZONTAL LANE PER COMPANY (job) in 🎯 Open Interviews, all lanes sharing the
-          same horizontal date axis/scale, stacked vertically — company identity is now
-          the row, not a floating label near a dot. Rendered as a single inline `<svg>`,
-          computed fresh on every run — never a static image, never cached. The exact
-          algorithm:
-          1. DATA COLLECTION — take every inputs/job_feedback.json entry with
-             status_override "interview" (i.e. every job shown in 🎯 Open Interviews).
-             Each such job becomes exactly one LANE, regardless of how many interview
-             dates it has. For each job, expand every entry in its "interviews" array
-             (date, stage, optional note) into one (date, stage) point belonging to that
-             job's lane. Jobs with no "interviews" array, or an empty one, still get a
-             lane (with zero points) — handled in step 6 below, never omitted.
-          2. DATE RANGE — let `today` be the report-generation date. Compute
-             `min_date = min(all interview dates across all lanes ∪ {today})` and
-             `max_date = max(all interview dates across all lanes ∪ {today})`. Including
-             `today` in the min/max guarantees the axis always spans across today even if
-             no interview falls exactly on it.
-          3. LANE ORDER — order lanes top-to-bottom by each job's EARLIEST interview date
-             ascending (a job with no dates at all has no "earliest date" and is NOT used
-             for this ordering — see next sentence). Jobs with at least one dated
-             interview are ordered first, earliest-first; jobs with zero dated interviews
-             (empty "interviews" array) are placed AFTER all dated lanes, in whatever
-             order they naturally occur in job_feedback.json. Ties among dated lanes
-             (same earliest date) are broken by original job_feedback.json array order.
-          4. SVG FRAME AND DIMENSIONS — let `laneHeight = 32`, `topMargin = 30` (space
-             above the lanes for the "Today" label), `bottomMargin = 10`, and
-             `n = number of lanes`. Total height
-             `H = topMargin + n * laneHeight + bottomMargin`.
-             `viewBox="0 0 1000 {H}"`, rendered with `style="width:100%; height:{H}px;"
-             so it scales responsively to the container width while growing vertically
-             with the number of lanes. The shared date axis runs horizontally from
-             `x=140` to `x=960` (x=140 leaves room on the left for the company-name row
-             labels, unlike the old version where labels floated near dots — this is the
-             key layout change of this revision).
-          5. LANE Y-POSITION — for lane index `i` (0-based, top to bottom, per the order
-             from step 3), its vertical center is
-             `y_center(i) = topMargin + i * laneHeight + laneHeight / 2`.
-          6. LANE GUIDE LINE + COMPANY LABEL — for every lane, regardless of whether it
-             has any dots, draw a faint horizontal guide `<line x1="140" y1="{y_center}"
-             x2="960" y2="{y_center}" stroke="#1e3a5f" stroke-width="1.5">` so it reads as
-             a "lane" tied to the shared axis. To the left of x=140, print the company
-             name as a left-aligned `<text x="10" y="{y_center - 3}" font-size="12"
-             font-weight="700" fill="#e6f1ff">` (vertically the label sits a few px above
-             lane-center to leave room for the title line below it), and — if it fits —
-             the job title as a second, smaller, muted line `<text x="10"
-             y="{y_center + 10}" font-size="9" fill="#8892b0">`. Truncate the company name
-             to ~20 characters and the title to ~26 characters with a trailing "…" if
-             longer (use judgement here, this is a soft guideline not a hard rule) so
-             neither line overruns into the x=140 axis start.
-          7. DATE-TO-X MAPPING — for any date `d`, let `span_days = (max_date -
-             min_date)` in days. If `span_days == 0` (only one distinct date across
-             everything, including today — an edge case), place every point at
-             `x = (140 + 960) / 2 = 550`. Otherwise:
-             `x = 140 + (d - min_date).days / span_days * (960 - 140)`.
-             This is the ONE mapping formula used for every dot, the today-marker, and
-             any connecting lines — never a second ad-hoc formula. It is identical in
-             spirit to the old single-axis version, just re-scoped to the 140–960 margin.
-          8. DOTS — for each dated point in a lane, draw a `<circle cx="{x}"
-             cy="{y_center of its lane}" r="6">` at that date's mapped x. Color by
-             comparing `date` to `today` — UNCHANGED from the old version:
-               - Past (date < today): `fill="#6b3d12"` with `stroke="#d97706"`
-                 stroke-width 2 (muted orange, matches `.timeline-row-past`).
-               - Today (date == today): `fill="#64ffda"` (mint accent) with
-                 `stroke="#0a1628"` stroke-width 2.
-               - Future (date > today): `fill="#1f4a34"` with `stroke="#22c55e"`
-                 stroke-width 2 (muted green, matches `.timeline-row-future`).
-          9. SAME-COMPANY CONNECTING LINE — if a lane has more than one dot (e.g. Braze's
-             3 interview rounds), draw ONE thin connecting `<line y1="{y_center}"
-             y2="{y_center}">` from its earliest dot's x to its latest dot's x, styled
-             `stroke="#8892b0" stroke-width="3" opacity="0.5"`, drawn BEFORE the dot
-             circles so the dots render on top of it. This is now trivial compared to the
-             old cross-axis version since each company already owns its own lane — only
-             one line per multi-dot lane, spanning its full min-to-max x range.
-          10. PER-DOT DATE/STAGE LABELS — small text `fill="#ccd6f6"`, `font-size="10"`,
-              format DD-MM-YYYY followed by " · " and the stage (omit the " · stage"
-              suffix if the point has no stage):
-                - Lane with exactly ONE dot: label goes directly to the right of the dot,
-                  `text-anchor="start"` at `x = dot_x + 10`, `y = y_center + 4`.
-                - Lane with MULTIPLE dots: label only the FIRST and LAST dot (chronologically)
-                  to avoid clutter — any middle dot(s) stay unlabeled, relying on the
-                  shared axis for approximate date reading. The first dot's label is
-                  staggered BELOW its lane's guide line (`text-anchor="middle"`, `x =
-                  dot_x`, `y = y_center + 18`); the last dot's label is staggered ABOVE
-                  (`text-anchor="middle"`, `x = dot_x`, `y = y_center - 12`).
-                - EDGE-OF-CHART OVERRIDE: for any label (single-dot or first/last of a
-                  multi-dot lane) whose dot x-position exceeds 900 — i.e. close enough to
-                  the right edge (x=960) that a centered or right-extending label would be
-                  clipped by the viewBox's right edge (x=1000) — instead anchor the label
-                  to END at the dot's x (`text-anchor="end"`, `x = dot_x`, extending
-                  leftward) at `y = y_center - 12`, so it never overflows the frame.
-          11. UNDATED LANES — a lane with zero dated interviews (empty "interviews"
-              array, e.g. Siemens) still gets its guide line and company-name label per
-              step 6, but no dots. Instead, print a single small centered `<text x="550"
-              y="{y_center + 4}" text-anchor="middle" font-size="11" fill="#8892b0"
-              font-style="italic">Undated</text>` roughly at the lane's horizontal
-              midpoint, so the lane is never silently empty-looking or dropped.
-          12. TODAY MARKER — always draw ONE vertical dashed line spanning the full
-              height of all lanes at today's mapped x, regardless of whether any
-              interview falls on that date: `<line x1="{x_today}" y1="{topMargin - 8}"
-              x2="{x_today}" y2="{topMargin + n*laneHeight + 2}" stroke="#64ffda"
-              stroke-width="2" stroke-dasharray="4,3">`, plus a centered label
-              `<text x="{x_today}" y="{topMargin - 14}" text-anchor="middle"
-              font-size="11" font-weight="700" fill="#64ffda">Today</text>` above the
-              lanes.
-          13. RENDER ORDER in the SVG markup: all lane guide lines first, then all
-              same-company connector lines, then the today-marker line + label, then all
-              dot circles, then all per-dot date/stage labels, then all company-name/title
-              labels last (so circles sit above connectors/guides, and text sits above
-              everything else).
-       b. NEXT STEPS CARD (renamed 4 September 2026, per user request — was "Next Step",
-          now "Next Steps"; only the card title text changed, the CSS class
-          `.nextstep-card` and the field names `next_step`/`next_step_due_date` are
-          unchanged) — one row per job currently shown in 🎯 Open Interviews OR
-          📌 Follow-up that has a non-empty "next_step" field. Columns: Due, Company,
-          Title, Next Step (the free-text value). Sorted chronologically ASCENDING by
-          "next_step_due_date"; entries with no due date (null/absent) go at the end, in
-          whatever order they naturally occur (do not further sort them). Due column shows
-          the date, or "—" when next_step_due_date is absent. If NO job in Open Interviews
-          or Follow-up currently has a non-empty "next_step" value, render a single
-          lightweight placeholder row instead of an empty table body, e.g.
-          `<tr><td colspan="4" style="color:#8892b0;font-style:italic;">No next steps
-          recorded yet.</td></tr>` — do not break or omit the card.
-          COLUMN WIDTHS (added 4 September 2026, per user request — the Due date was
-          wrapping onto two lines, and Title needed more room): the table carries an
-          extra class `data-table nextstep-table` and a `<colgroup>` with explicit
-          widths: `<colgroup><col style="width:100px"><col style="width:15%">
-          <col style="width:30%"><col></colgroup>` (Due 100px fixed, Company 15%,
-          Title 30% — a 20% increase over the ~25% width it would otherwise get
-          under auto layout, Next Step takes the remaining space). The
-          `.nextstep-table` CSS class sets `table-layout: fixed` and
-          `white-space: nowrap` on the first column (Due) so the DD-MM-YYYY date
-          always renders on a single line regardless of card width — see
-          css/report-style-template.css.
-          ROW SPACING (added 4 September 2026, per user request — reduce the vertical
-          spacing above/below the text in each row): `.nextstep-table th`/`td` set
-          `padding-top: 5px; padding-bottom: 5px;`, overriding the shared
-          `.data-table` default of 10px top/bottom (left/right padding of 12px is
-          unchanged) — see css/report-style-template.css.
-   a0. 🎯 Open Interviews cards: all jobs with status_override "interview" in
-       inputs/job_feedback.json. Show company name, job title, comment, and a
-       "View Job →" link to the LinkedIn posting (added 8 July 2026, per user
-       request that every job listed anywhere in the report link to its
-       LinkedIn job spec — this card type was the one exception, previously
-       rendering no link at all even when the entry's "url" field was
-       populated). Markup: <a class="btn" href="<url>" target="_blank">View Job →</a>
-       — same markup pattern as the hp-card button, but styled with its OWN
-       green button CSS (updated 8 July 2026, per user request: use a green
-       button here, not the blue/mint hp-card button, so it contrasts against
-       the interview-card's dark green background instead of blending in) —
-       the `.interview-card .btn` rules live in css/report-style-template.css,
-       see MANDATORY STYLE REFERENCE below.
-       Only render the link at all if the entry's url field is non-empty; if
-       url is empty/blank, omit the link entirely rather than rendering a
-       broken/empty href — per rule 10b, a missing url means the LinkedIn
-       listing could not be found (0 results or removed, common for roles deep
-       in interview where the posting is often taken down), not that Claude
-       should guess or fabricate one. Display at
-       the very top of the report, before High Priority. These are roles the
-       user is actively interviewing for — they may or may not appear in today's
-       alert emails. Cards must use a green background (#14532d), bright green
-       border (#22c55e), and a green glow (box-shadow rgba(34,197,94,0.2)).
-       INTERVIEW ROUND INDICATOR — MANDATORY (revised again 2026-07-14, per
-       user request — removed brackets, moved from inline-after-company-name
-       to right-aligned on the same row, since round should be visually
-       distinct/scannable at a glance): every Open Interviews card must
-       display the entry's "interview_round" field from inputs/job_feedback.json
-       (e.g. "3rd round", "2nd round") on the same line as the company name,
-       right-aligned on that row — not in brackets/parentheses, not appended
-       directly after the company name text, and not as a separate block below
-       the title. Wrap the company name and the round indicator in a flex row
-       container so the company name sits on the left and the round sits on
-       the right of the same line, e.g.:
-       `<div class="card-header-row"><span class="company">Vistex</span><span class="round">3rd round</span></div>`
-       — display the field's value as-is, without surrounding brackets or
-       parentheses; do not reword or renumber it. The `.card-header-row`
-       container uses `display: flex; justify-content: space-between;
-       align-items: center;` so the two elements land at opposite ends of the
-       row. Style the round text using the `.interview-card .round` CSS
-       class — it lives in css/report-style-template.css, see MANDATORY STYLE
-       REFERENCE below; do not hand-roll the yellow colour inline. If
-       "interview_round" is blank or missing on an entry, omit the round span
-       entirely (still wrap the company name alone in `.card-header-row` for
-       markup consistency) — do not render an empty `<span
-       class="round"></span>`, and do not fabricate a round number that isn't
-       in the data.
-       SORT ORDER — MANDATORY (added 2026-07-14, per user request — this
-       REPLACES whatever implicit/unstated ordering existed before for this
-       section; previously Open Interviews cards had no explicit sort rule
-       stated, this is the first one): cards are sorted by interview round
-       DESCENDING. Parse the leading ordinal number out of the
-       "interview_round" string ("1st"→1, "2nd"→2, "3rd"→3, "4th"→4, etc.)
-       and sort numerically descending, so a "4th round" card appears before
-       a "3rd round" card, which appears before a "2nd round" card, which
-       appears before a "1st round" card. Cards with no interview_round value
-       (blank/missing) sort LAST, after every card that has a round number.
-       Ties — i.e. multiple cards sharing the same round number, and
-       separately, multiple cards with no round value — are broken using
-       descending score, the same tiebreaker used by every other section in
-       this report (see "Each section sorted by descending score" below).
-   a0b. 💔 Failed Interviews — displayed just before the Follow-up table. Keeps its
-       own distinct CSS class (class="failed-details" on the <details> tag, with
-       its red-themed styling below) rather than the shared .section-details
-       class — that part is unchanged and intentional (the red theme visually
-       matches its "failed" content, unlike the neutral blue theme of every
-       other section). What DOES change (updated 8 July 2026): its open/collapsed
-       DEFAULT is no longer hardcoded to "always collapsed" — it now comes from
-       config.json's report_section_defaults.failed_interviews key, exactly like
-       every other section's default comes from its own key in that same
-       object (see the OPEN-COLLAPSED DEFAULT PER SECTION rule above). It
-       currently defaults to "collapsed" (the pre-existing behaviour), but can
-       be changed to "open" the same way any other section's default can. The
-       summary text follows the same "(click to expand)" suffix rule as any
-       other section configured "collapsed" — "💔 Failed Interviews (click to
-       expand)" when collapsed, plain "💔 Failed Interviews" if ever configured
-       "open". When expanded, show a table with columns: Date, Title, Company, Comment.
-       Sorted by date descending (most recent first).
-       Source: all entries in inputs/job_feedback.json with status_override "failed_interview".
-       Table styling: dark red background (#3b1a1a), dark red border (#7f1d1d),
-       header background (#4a1f1f), company names in muted red (#f87171).
-       LINK THE TITLE WHEN A URL IS AVAILABLE (added 8 July 2026, per user
-       request that every job listed anywhere in the report link to its
-       LinkedIn job spec): if the entry's "url" field is populated, render the
-       Title cell as <a href="<url>" target="_blank"><title></a>; if url is
-       empty/blank, render plain text as before. Title links in this section
-       are styled RED (updated 8 July 2026, per user request), not the default
-       blue used elsewhere in the report — the `.failed-table td a` rules live
-       in css/report-style-template.css alongside the existing .failed-table
-       rules, see MANDATORY STYLE REFERENCE below. Many older failed_interview
-       entries predate the url field and were never backfilled — per rule 10b,
-       do NOT block report generation trying to search LinkedIn for every one
-       of these on every run (old/rejected postings are frequently taken down,
-       so most searches will legitimately return 0 results); only search for a
-       missing url on THIS entry when the user is actively adding/editing it,
-       consistent with rule 10b's existing "whenever adding or updating any
-       entry" trigger — do not proactively re-search historical entries that
-       aren't otherwise being touched.
-   a1. 📌 Follow-up table: all jobs with status_override "follow-up" in
-       inputs/job_feedback.json — EXCLUDING any job whose current resolved
-       status (per STEP 7d / cache/applications_cache.json, or the comment
-       text if not yet in the cache) is 🔴 Rejected with NO subsequent
-       reapplication (added 8 July 2026, per user request: once a follow-up
-       you're tracking gets a final rejection and you haven't reapplied, it's
-       no longer an active follow-up and should stop cluttering this table).
-       Determine this from the most recent event: if the latest applied_date
-       is AFTER the latest rejected_date (i.e. a reapplication happened after
-       the rejection — see Cresta and OpenAI below for the pattern, both
-       marked "Reapplied DD/MM/YYYY" in their comment) → still ACTIVE, keep it
-       in Follow-up. If the latest rejected_date is the most recent event with
-       no later reapplication → REMOVE it from this table (it may still land
-       in 📂 Already Applied if it happens to be one of today's scored jobs,
-       per rule b2 — Already Applied is unaffected by this Follow-up-specific
-       filter). When removing such an entry, also update its
-       inputs/job_feedback.json record: change status_override away from
-       "follow-up" (to null, unless another override like "skip" now applies)
-       so it doesn't keep getting excluded-and-rechecked on every run — this
-       is a one-time cleanup at the moment the rejection is confirmed with no
-       reapplication, not a per-run computation once already actioned.
-       Display as a table with columns: Applied (date) — format DD-MM-YYYY,
-       zero-padded, hyphen-separated, e.g. "14-07-2026" (added 2026-07-14, per
-       user request — standardised to DD-MM-YYYY from the previous 'Mon D'/'Mon
-       YYYY' style, matching the Status-column date format above),
-       Company, Job Title (linked to the LinkedIn job page from the url field —
-       plain text if no url), Comment, Hiring Team (name linked to their
-       LinkedIn profile from hiring_manager_name / hiring_manager_linkedin
-       fields — show "—" if blank), L1 Contacts (from the L1_contacts array
-       field — display rules: if empty → show "—"; if 1–3 contacts → show each
-       contact's name as a clickable link to their LinkedIn profile,
-       comma-separated; if 4 or more contacts → show "N contacts" as a single
-       link to L1_contacts_url). There is NO separate Link column — the job URL
-       is embedded in the Job Title. Sorted by application date newest first.
-       Each json entry has an L1_contacts array of {name, url} objects populated
-       when the L1 search is run. This array is the source of truth for the cell
-       display — always render from L1_contacts, not from L1_contacts_url directly.
-       Display just below Open Interviews and before High Priority. These
-       are roles the user has applied to and wants to track. Table must use
-       a beige background (#3d3525), warm beige border (#b8a472), header
-       background (#4a3f2c), and company names in beige (#b8a472).
-       In the Comment column, do NOT repeat the applied date — it is already
-       shown in the Applied column. Only include additional context (e.g.
-       "Reapplied 19/06", "Contacted CRO, no response"). Leave blank if
-       there is nothing beyond the application date to say.
+   HTML format is fully defined in `html_spec.md`. Before running build_report.py:
 
-       FOLLOW-UP SORT CONTROLS (added 30 August 2026, per user request): the 📌 Follow-up
-       table gets two client-side sort buttons — Applied, Company — using the same pattern
-       as the ALREADY APPLIED SORT CONTROLS and OTHER ROLES SORT CONTROLS documented under
-       step 9 below (same .excl-filters container reuse, same .sort-btn CSS, same
-       client-side-only/no-header-counter-impact behaviour, same btn.parentElement-scoped
-       active-class clearing — see the IMPORTANT note under those sections for why). The
-       table's id is id="followup-table"; the Applied column is column index 0 (plain
-       DD-MM-YYYY text, not wrapped in a status span like the Already Applied table's date).
-       Default comes from its own config.json key:
-         {
-           "followup_table_sort_default": {
-             "key": "applied",
-             "direction": "desc"
-           }
-         }
-       "key" is "applied" or "company"; fall back to {key: "applied", direction: "desc"} if
-       absent from config.json — this also matches the table's pre-existing default sort
-       order ("Sorted by application date newest first" above), so the fallback changes
-       nothing about default behaviour, it just makes that default reconfigurable in chat the
-       same way the other tables' sort defaults are.
-       Markup (place immediately after the 📌 Follow-up <summary> and before its
-       <div class="followup-wrap">):
-         <div class="excl-filters" style="margin-top:-4px;">
-           <span style="color:#8892b0;font-size:0.85em;margin-right:6px;">Sort by:</span>
-           <button type="button" class="sort-btn" data-sort-key="applied" onclick="sortFollowupTable('applied', this)">Applied</button>
-           <button type="button" class="sort-btn" data-sort-key="company" onclick="sortFollowupTable('company', this)">Company</button>
-         </div>
-       Apply the configured default at render time the same two ways as the other sort
-       controls (active class + label arrow on the matching button, AND the rows written into
-       the HTML already in that order — do not rely on JS alone for the default state).
-       JS (add once, just before </body>, alongside the other sort/toggle script blocks):
-         <script>
-         var followupSortState = {key: '<default key>', asc: <true if direction is "asc" else false>};
-         function parseFollowupDate(text) {
-           var m = text.match(/(\d{2})-(\d{2})-(\d{4})/);
-           if (!m) return 0;
-           return new Date(parseInt(m[3]), parseInt(m[2])-1, parseInt(m[1])).getTime();
-         }
-         function sortFollowupTable(key, btn) {
-           var table = document.getElementById('followup-table');
-           var rows = Array.prototype.slice.call(table.querySelectorAll('tr')).slice(1);
-           if (followupSortState.key === key) {
-             followupSortState.asc = !followupSortState.asc;
-           } else {
-             followupSortState.key = key;
-             followupSortState.asc = (key === 'company');
-           }
-           rows.sort(function(a, b) {
-             var va, vb;
-             if (key === 'applied') {
-               va = parseFollowupDate(a.children[0].textContent);
-               vb = parseFollowupDate(b.children[0].textContent);
-             } else if (key === 'company') {
-               va = a.children[1].textContent.trim().toLowerCase();
-               vb = b.children[1].textContent.trim().toLowerCase();
-             }
-             if (va < vb) return followupSortState.asc ? -1 : 1;
-             if (va > vb) return followupSortState.asc ? 1 : -1;
-             return 0;
-           });
-           rows.forEach(function(row) { table.appendChild(row); });
-           if (btn && btn.parentElement) { Array.prototype.slice.call(btn.parentElement.querySelectorAll('.sort-btn')).forEach(function(b) { b.classList.remove('active'); }); }
-           if (btn) btn.classList.add('active');
-         }
-         </script>
-   a. ⭐ High Priority cards: score ≥ 75, not NOGO/closed, not status_override
-      "interview", not status_override "follow-up" (updated 8 July 2026, per
-      user request — see FOLLOW-UP IS A SINGLE-SECTION OVERRIDE under b2 below:
-      a follow-up job appears ONLY in 📌 Follow-up, never here, regardless of
-      score or Applied/Rejected status), AND not already 🟠 Applied or 🔴
-      Rejected (see b2 ALREADY APPLIED below — added 8 July 2026, per user
-      request: a job that has been applied to or rejected moves out of High
-      Priority into its own section, regardless of score). Interview jobs are
-      shown only once, in 🎯 Open Interviews above — do not also duplicate them
-      into High Priority.
-   b. 📋 Other Roles table: MINIMUM SCORE FLOOR — MANDATORY (added 16 July 2026, per user
-      request, after too many very-low-scoring roles cluttered this section under the old
-      "regardless of score" partnership carve-out below): a job may appear in Other Roles ONLY
-      if its score is ≥ other_roles_min_score (config.json, default 35) — this floor applies to
-      EVERY job considered for this section, including partnership/channel/ecosystem/
-      alliance/GTM-function roles that were previously exempt from any score check. A job
-      scoring below other_roles_min_score goes to 🚫 Excluded instead (see the Excluded rule
-      below), regardless of function match. Subject to that floor, Other Roles table: ALL
-      partnership/channel/ecosystem/alliance/GTM roles scoring ≥ other_roles_min_score,
-      PLUS any other role scoring ≥ 50 — EXCLUDING any job
-      with status_override "skip" (⛔ NOGO), "interview", OR "follow-up" (updated
-      8 July 2026, per user request — see FOLLOW-UP IS A SINGLE-SECTION
-      OVERRIDE under b2 below: a follow-up job appears ONLY in 📌 Follow-up,
-      never here), AND EXCLUDING any job already 🟠 Applied or 🔴 Rejected (see
-      b2 ALREADY APPLIED below — added 8 July 2026). NOGO jobs never appear in Other Roles, regardless
-      of their partnership-function match or score, and status_override "interview"
-      jobs never appear in Other Roles either — they belong ONLY in 🎯 Open
-      Interviews (see the 8 July 2026 incident below, where Aveni/"Strategic
-      Partnerships Lead" and Disseqt AI/"Sales Director, AI" — both status_override
-      "interview" — leaked into Other Roles under a second, different job ID for the
-      same normalised company+title+location).
-      NO OVERLAP WITH HIGH PRIORITY, OPEN INTERVIEWS, OR ALREADY APPLIED —
-      MANDATORY (added 8 July 2026, after 15 jobs were found rendered as BOTH a High
-      Priority card AND an Other Roles row with identical scores, and again the same
-      day after two "interview"-status jobs were found duplicated into Other Roles
-      via a second job ID): Other Roles is everything ELSE — every job that already
-      qualifies for ⭐ High Priority per rule (a) above, OR that has status_override
-      "interview" and therefore already has a 🎯 Open Interviews card, OR that is
-      already 🟠 Applied/🔴 Rejected and therefore belongs in 📂 Already Applied
-      (rule b2 below), must be EXCLUDED from Other Roles. A job appears in exactly
-      one of ⭐ High Priority / 📋 Other Roles / 🚫 Excluded (these three are
-      mutually exclusive and exhaustive of the score-based sections), UNLESS
-      status_override "interview" or "follow-up" applies, in which case the job
-      appears ONLY in 🎯 Open Interviews or 📌 Follow-up respectively — and
-      NOWHERE else, including 📂 Already Applied (updated 8 July 2026, per user
-      request — see FOLLOW-UP IS A SINGLE-SECTION OVERRIDE under b2 below; this
-      REVERSES the brief "dual-listing exception" tried earlier the same day,
-      where a follow-up job that was also Applied/Rejected appeared in BOTH
-      📌 Follow-up AND 📂 Already Applied — that dual-listing is no longer
-      correct; follow-up is now a single-section override exactly like
-      interview). Concretely: build the Open
-      Interviews and High Priority lists first, then when building Other Roles,
-      skip any job whose company+title+location (normalised, per the CANONICAL
-      RULE — UNIQUE ROLE IDENTIFIER above) already appears in either of those, or
-      is Applied/Rejected — checking by company+title+location, not just job ID,
-      since the same role can be re-posted under a new job ID while an older job
-      ID for the same role (same location) already has the
-      "interview"/High-Priority/Already-Applied placement. A same company+title
-      posting in a genuinely DIFFERENT location is a different role and is NOT
-      excluded on this basis.
+   DRIFT CHECK — MANDATORY BEFORE EVERY RUN:
+   Verify html_spec.md and build_report.py carry the same HTML_SPEC_VERSION string.
+   Run:
+     python3 -c "
+     import re
+     sv = re.search(r'HTML_SPEC_VERSION = \"([^\"]+)\"', open('html_spec.md').read()).group(1)
+     bv = re.search(r'HTML_SPEC_VERSION = \"([^\"]+)\"', open('build_report.py').read()).group(1)
+     print('OK — versions match:', sv) if sv == bv else print('DRIFT DETECTED: spec=' + sv + ' script=' + bv)
+     "
+   • If output is "OK" → run build_report.py as-is.
+   • If output is "DRIFT DETECTED" → regenerate build_report.py from html_spec.md
+     first (load html_spec.md in full, rewrite the script's HTML generation sections
+     to match, update HTML_SPEC_VERSION in build_report.py), then re-run the check
+     before proceeding.
+   • NEVER skip this check, even if you are confident nothing changed.
+   • NEVER edit build_report.py's HTML generation code directly — always edit
+     html_spec.md, increment its version, then regenerate the script.
 
-      OTHER ROLES SORT CONTROLS (added 30 August 2026, per user request): the 📋 Other Roles
-      table gets two client-side sort buttons — Score, Company — using the same pattern as
-      the ALREADY APPLIED SORT CONTROLS documented under rule b2 below (same .excl-filters
-      container reuse, same .sort-btn CSS, same client-side-only/no-header-counter-impact
-      behaviour). Differences from the Already Applied version: only two buttons (no Status
-      Date option, since Other Roles rows have no date), the table's id is
-      id="other-roles-table" (not "applied-table"), and the default comes from a separate
-      config.json key:
-        {
-          "other_roles_table_sort_default": {
-            "key": "score",
-            "direction": "desc"
-          }
-        }
-      "key" is "score" or "company"; fall back to {key: "score", direction: "desc"} if this
-      key is absent from config.json, same fallback convention as every other *_defaults key.
-      Markup (place immediately after the 📋 Other Roles <summary> and before its
-      <div class="table-wrap">):
-        <div class="excl-filters" style="margin-top:-4px;">
-          <span style="color:#8892b0;font-size:0.85em;margin-right:6px;">Sort by:</span>
-          <button type="button" class="sort-btn" data-sort-key="score" onclick="sortOtherRolesTable('score', this)">Score</button>
-          <button type="button" class="sort-btn" data-sort-key="company" onclick="sortOtherRolesTable('company', this)">Company</button>
-        </div>
-      As with the Already Applied version, apply the configured default at render time in two
-      ways: append " ▾"/" ▴" and class="active" to the matching button, AND pre-sort the rows
-      into that order before writing the HTML (don't rely on JS alone for the default state).
-      JS (add once, just before </body>, alongside the other sort/toggle script blocks):
-        <script>
-        var otherRolesSortState = {key: '<default key>', asc: <true if direction is "asc" else false>};
-        function sortOtherRolesTable(key, btn) {
-          var table = document.getElementById('other-roles-table');
-          var rows = Array.prototype.slice.call(table.querySelectorAll('tr')).slice(1);
-          if (otherRolesSortState.key === key) {
-            otherRolesSortState.asc = !otherRolesSortState.asc;
-          } else {
-            otherRolesSortState.key = key;
-            otherRolesSortState.asc = (key === 'company');
-          }
-          rows.sort(function(a, b) {
-            var va, vb;
-            if (key === 'score') {
-              va = parseInt(a.children[0].textContent) || 0;
-              vb = parseInt(b.children[0].textContent) || 0;
-            } else if (key === 'company') {
-              va = a.children[1].textContent.trim().toLowerCase();
-              vb = b.children[1].textContent.trim().toLowerCase();
-            }
-            if (va < vb) return otherRolesSortState.asc ? -1 : 1;
-            if (va > vb) return otherRolesSortState.asc ? 1 : -1;
-            return 0;
-          });
-          rows.forEach(function(row) { table.appendChild(row); });
-          if (btn && btn.parentElement) { Array.prototype.slice.call(btn.parentElement.querySelectorAll('.sort-btn')).forEach(function(b) { b.classList.remove('active'); }); }
-          if (btn) btn.classList.add('active');
-        }
-        </script>
-      IMPORTANT — SCOPE THE ACTIVE-CLASS CLEAR TO THE CLICKED BUTTON'S OWN GROUP: both this
-      table's sort buttons and the Already Applied table's sort buttons share the same
-      .sort-btn CSS class. The active-class-clearing step in each sort function must only
-      clear buttons within btn.parentElement (the clicked button's own .excl-filters group),
-      never a page-wide document.querySelectorAll('.sort-btn') — otherwise sorting one table
-      would incorrectly clear the "active" indicator on the other table's sort buttons. Both
-      script blocks above already do this correctly (via btn.parentElement) — do not
-      regress to a page-wide selector.
-   b2. 📂 Already Applied table (added 8 July 2026, per user request — positioned in the
-      report between 📋 Other Roles and 🚫 Excluded): ALL jobs whose resolved status
-      (per STEP 7d / the check-job-status skill) is 🟠 Applied or 🔴 Rejected,
-      REGARDLESS of score, EXCLUDING any job with status_override "skip" (⛔ NOGO),
-      "interview", or "follow-up" — these three overrides take precedence and
-      keep the job OUT of Already Applied entirely, staying only in its
-      existing dedicated section (⛔ stays in 🚫 Excluded per the NOGO/CLOSED
-      HARD GATE; "interview" stays in 🎯 Open Interviews; "follow-up" stays in
-      📌 Follow-up). status_override "closed" (🔒 Closed) does NOT exclude a job
-      from here (updated 8 July 2026, per user request — APPLIED VS CLOSED
-      PRECEDENCE): if a job you already applied to subsequently closes to new
-      applicants, your application still stands — it belongs in 📂 Already
-      Applied with its normal 🟠 Applied/🔴 Rejected Status badge (NOT a 🔒
-      Closed badge), with the closed-detection fact folded into the Notes
-      column instead (e.g. "No longer accepting applications (confirmed
-      DD/MM/YYYY)." — same phrasing already used elsewhere for closed roles,
-      just relocated from Status to Notes since Status here is reserved for
-      Applied/Rejected per the rule below).
-      FOLLOW-UP IS A SINGLE-SECTION OVERRIDE (updated 8 July 2026, per user
-      request — this REVERSES the "dual-listing exception" introduced earlier
-      the same day, where a follow-up job that was also Applied/Rejected
-      appeared in BOTH 📌 Follow-up AND 📂 Already Applied): status_override
-      "follow-up" now works exactly like status_override "interview" — the job
-      appears ONLY in its one dedicated section (📌 Follow-up), regardless of
-      score AND regardless of Applied/Rejected status. It must NOT also appear
-      in 📂 Already Applied, ⭐ High Priority, 📋 Other Roles, or 🚫 Excluded.
-      Concrete example: Fin ("Manager, Business Development Partnerships") is
-      Applied (Jul 3) and subsequently marked status_override "follow-up" —
-      per this rule it now shows ONLY in 📌 Follow-up, and must be removed from
-      📂 Already Applied where it briefly appeared under the old dual-listing
-      behaviour. This section exists so a role you've
-      already applied to or heard back from doesn't clutter High Priority or Other
-      Roles, without losing visibility of it entirely. Columns/layout: same as the
-      📋 Other Roles table (Score, Company, Title, Location, Salary, Status, Notes)
-      — use table class="data-table roles-table" so it inherits the same
-      Status-column no-wrap CSS rule. Status column shows "Applied <date>" or
-      "Rejected <date>" exactly as elsewhere (see the status-text rules below) —
-      this section is the reason those two statuses exist here at all, so every
-      row must have one or the other, never a blank Status cell. Sorted by
-      descending score, same as every other section.
-   c. 🚫 Excluded table: 🔒 Closed roles with NO Applied/Rejected status (updated
-      8 July 2026 — a Closed role that IS Applied/Rejected belongs in 📂 Already
-      Applied per rule b2 above, not here; see APPLIED VS CLOSED PRECEDENCE),
-      PLUS ⛔ NOGO roles (status_override "skip", regardless of score or
-      partnership-function match, and regardless of Applied/Rejected status —
-      NOGO is the one override nothing outranks), PLUS ❌ title-keyword-excluded
-      roles (title_keyword_excluded: true in cache/jobs_seen_cache.json — added 16 July
-      2026, per user request; see TITLE KEYWORD EXCLUSION under DEDUPLICATION above —
-      these never had a score computed at all, so they cannot be evaluated against
-      other_roles_min_score or the partnership-function carve-out below; a job only
-      reaches this bucket if no higher-precedence status — NOGO, Closed-with-no-
-      application, Interview, Follow-up, or Applied/Rejected — already applies to it,
-      in which case that higher-precedence badge is shown instead of ❌), PLUS any
-      role — partnership-function or not — scoring below other_roles_min_score
-      (config.json, default 35; added 16
-      July 2026, per user request — see the MINIMUM SCORE FLOOR rule under Other Roles
-      above), PLUS non-partnership roles
-      (e.g. pre-sales, account executive, technical, generic account manager)
-      scoring ≥ other_roles_min_score but < 50 — EXCLUDING any job whose normalised company+title+location
-      already has status_override "interview" (that job belongs ONLY in 🎯 Open
-      Interviews, per the same rule and incident described under Other Roles above). A job that is
-      both low-scoring/non-partnership AND already Applied/Rejected, with no NOGO
-      override, belongs in 📂 Already Applied (rule b2), not here — Excluded is
-      reached only via the NOGO/low-score-non-partnership/closed-with-no-application
-      path. Precedence summary (updated 8 July 2026 — APPLIED VS CLOSED
-      PRECEDENCE): ⛔ NOGO always wins over everything, including Applied/Rejected
-      (unchanged from the existing NOGO-takes-precedence rule). 🔒 Closed no longer
-      wins over Applied/Rejected — a Closed job you already applied to moves to
-      Already Applied, not Excluded. Closed only keeps a job in Excluded when
-      there is no Applied/Rejected status at all.
-      LOW SCORE STATUS (added 16 July 2026, per user request): rows in the Excluded
-      table that reach Excluded purely on score grounds (below other_roles_min_score
-      regardless of function, OR non-partnership and scoring < 50 — i.e. every row that
-      would otherwise show a blank "—" Status because no NOGO/Closed override applies)
-      now show a "🔽 Low score" badge in the Status column instead of "—". This is a
-      status badge like ⛔ NOGO / 🔒 Closed, not a flag — it follows the same NOGO/CLOSED
-      BADGE PLACEMENT rule below (Status column only, never repeated next to the company
-      name or as leading text in Notes).
-      TITLE-KEYWORD-EXCLUDED STATUS (added 16 July 2026, per user request): rows in the
-      Excluded table with title_keyword_excluded: true in cache/jobs_seen_cache.json (and
-      no higher-precedence status — see TITLE KEYWORD EXCLUSION under DEDUPLICATION and
-      the Excluded rule above) show a "❌ Excluded" badge in the Status column. Same badge-
-      placement rules as NOGO/Closed/Low score apply (Status column only).
-      EXCLUDED SECTION DECLUTTER CHECKBOXES (added 8 July 2026, per user request; extended
-      16 July 2026 to a third checkbox for Low score, then a fourth for the ❌ Excluded
-      title-keyword status):
-      add four checkboxes just below the 🚫 Excluded summary and above its
-      table-wrap, labelled with the status symbols themselves — "⛔ NOGO",
-      "🔒 Closed", "🔽 Low score", and "❌ Excluded" — NOT the word "Show" (updated 8 July
-      2026, per user request: the label IS the symbol/text used elsewhere for that status,
-      matching the Status column exactly, not a generic "Show X" phrasing). These are
-      a pure client-side, per-view decluttering aid ONLY — they must NEVER affect the
-      header stat-box counters (Closed count etc. always reflect true totals,
-      regardless of what's currently hidden) and they do NOT persist across
-      runs on their own. Every row in the Excluded table now carries exactly one of
-      the four statuses (⛔ NOGO / 🔒 Closed / 🔽 Low score / ❌ Excluded) — there is no
-      longer a row type with no matching checkbox (this REPLACES the pre-16-July-2026
-      behaviour where low-score/non-partnership-fit rows showed "—" and were always
-      visible with no checkbox).
-      TICKED/UNTICKED DEFAULT IS CONFIG-DRIVEN (updated 8 July 2026, per user
-      request — this REPLACES the earlier hardcoded "both checked by default";
-      extended 16 July 2026 with the "low_score" key, then the "title_keyword" key):
-      read config.json's "excluded_filter_defaults" object:
-        {
-          "excluded_filter_defaults": {
-            "nogo": true,
-            "closed": true,
-            "low_score": true,
-            "title_keyword": true
-          }
-        }
-      For each checkbox, if its value is true → include the `checked` attribute
-      on that <input>; if false → omit it entirely (do not write
-      `checked="false"` — like the `open` attribute on <details>, HTML boolean
-      attributes are only present or absent). If config.json lacks the "low_score" or
-      "title_keyword" key (e.g. an older config.json), fall back to `true` for whichever
-      is absent without editing config.json — same fallback behaviour as the original two
-      keys. If the user asks in chat to change one (e.g. "default the NOGO checkbox to
-      unticked from now on"), update the corresponding key in config.json — same
-      mechanism as report_section_defaults above, and the only way this persists across
-      runs (the checkbox state itself still does not persist within a single
-      already-open report across reloads — this only controls what state each
-      FRESH report is generated with).
-      Implementation: tag every <tr> in the excluded-table with a
-      data-excl-status attribute — "nogo" if its Status cell is ⛔ NOGO, "closed"
-      if 🔒 Closed, "low_score" if 🔽 Low score, "title_keyword" if ❌ Excluded (the
-      "low_score" tag was renamed 16 July 2026 from the old "other" tag now that it has
-      its own checkbox and badge; "title_keyword" is new the same day — every Excluded
-      row now falls into exactly one of these four). Markup for the four
-      checkboxes (place inside a <div class="excl-filters"> immediately after the
-      Excluded <summary> and before its <div class="table-wrap">), with `checked`
-      included/omitted per the config values above — example shown with all four true:
-        <div class="excl-filters">
-          <label><input type="checkbox" class="excl-toggle" data-status="nogo" checked> ⛔ NOGO</label>
-          <label><input type="checkbox" class="excl-toggle" data-status="closed" checked> 🔒 Closed</label>
-          <label><input type="checkbox" class="excl-toggle" data-status="low_score" checked> 🔽 Low score</label>
-          <label><input type="checkbox" class="excl-toggle" data-status="title_keyword" checked> ❌ Excluded</label>
-        </div>
-      CSS: the `.excl-filters` rules live in css/report-style-template.css,
-      see MANDATORY STYLE REFERENCE below — copy them into every report's
-      embedded <style> block verbatim.
-      JS (add once, just before </body>):
-        <script>
-        document.querySelectorAll('.excl-toggle').forEach(function(cb) {
-          cb.addEventListener('change', function() {
-            var status = cb.getAttribute('data-status');
-            var rows = document.querySelectorAll('tr[data-excl-status="' + status + '"]');
-            rows.forEach(function(row) {
-              row.style.display = cb.checked ? '' : 'none';
-            });
-          });
-        });
-        </script>
-
-      EXCLUDED SORT CONTROLS (added 9 September 2026, per user request): the 🚫 Excluded
-      table gets two client-side sort buttons — Score, Company — using the same pattern as
-      the OTHER ROLES SORT CONTROLS above (same .excl-filters container reuse, same .sort-btn
-      CSS, same client-side-only/no-header-counter-impact behaviour). The table's
-      <table class="data-table excluded-table"> tag must also carry id="excluded-table" (no
-      other table in the report needs this id). Default sort is score descending, matching
-      the table's existing implicit render order — no config.json key needed for this one,
-      unlike the other sort-control tables.
-      Markup (place immediately after the excl-toggle checkboxes div and before the
-      Excluded <div class="table-wrap">):
-        <div class="excl-filters" style="margin-top:-4px;">
-          <span style="color:#8892b0;font-size:0.85em;margin-right:6px;">Sort by:</span>
-          <button type="button" class="sort-btn active" data-sort-key="score" onclick="sortExcludedTable('score', this)">Score ▾</button>
-          <button type="button" class="sort-btn" data-sort-key="company" onclick="sortExcludedTable('company', this)">Company</button>
-        </div>
-      JS (add once, just before </body>, alongside the other sort/toggle script blocks):
-        <script>
-        var excludedSortState = {key: 'score', asc: false};
-        function sortExcludedTable(key, btn) {
-          var table = document.getElementById('excluded-table');
-          var rows = Array.prototype.slice.call(table.querySelectorAll('tr')).slice(1);
-          if (excludedSortState.key === key) {
-            excludedSortState.asc = !excludedSortState.asc;
-          } else {
-            excludedSortState.key = key;
-            excludedSortState.asc = (key === 'company');
-          }
-          rows.sort(function(a, b) {
-            var va, vb;
-            if (key === 'score') {
-              va = parseInt(a.children[0].textContent) || 0;
-              vb = parseInt(b.children[0].textContent) || 0;
-            } else if (key === 'company') {
-              va = a.children[1].textContent.trim().toLowerCase();
-              vb = b.children[1].textContent.trim().toLowerCase();
-            }
-            if (va < vb) return excludedSortState.asc ? -1 : 1;
-            if (va > vb) return excludedSortState.asc ? 1 : -1;
-            return 0;
-          });
-          rows.forEach(function(row) { table.appendChild(row); });
-          if (btn && btn.parentElement) { Array.prototype.slice.call(btn.parentElement.querySelectorAll('.sort-btn')).forEach(function(b) { b.classList.remove('active'); }); }
-          if (btn) btn.classList.add('active');
-        }
-        </script>
-      IMPORTANT — same btn.parentElement-scoped active-class-clearing rule as the other
-      sort-button tables applies here too: never a page-wide document.querySelectorAll('.sort-btn')
-      clear, since Other Roles/Already Applied/Excluded all share the .sort-btn CSS class.
-
-   ALREADY APPLIED FILTER BOX (added 24 August 2026, per user request — same pattern as the
-   Excluded filters above, applied to the 📂 Already Applied table): the Already Applied
-   table has exactly two possible Status values (🟠 Applied / 🔴 Rejected), so it gets a
-   two-checkbox filter box using the same markup/JS/CSS conventions as excl-filters.
-   TICKED/UNTICKED DEFAULT IS CONFIG-DRIVEN, same mechanism as excluded_filter_defaults:
-   read config.json's "applied_filter_defaults" object:
-     {
-       "applied_filter_defaults": {
-         "applied": true,
-         "rejected": true
-       }
-     }
-   If config.json lacks this key (older config.json), fall back to `true` for both without
-   editing config.json. If the user asks in chat to change one, update the corresponding key
-   in config.json.
-   Implementation: tag every <tr> in the Already Applied table with a data-app-status
-   attribute — "applied" if its Status cell is 🟠 Applied, "rejected" if 🔴 Rejected. Markup
-   for the two checkboxes (place inside a <div class="excl-filters"> — reuse the same CSS
-   class, no new CSS needed — immediately after the 📂 Already Applied <summary> and before
-   its <div class="table-wrap">), with `checked` included/omitted per the config values
-   above — example shown with both true:
-     <div class="excl-filters">
-       <label><input type="checkbox" class="app-toggle" data-app-status="applied" checked> 🟠 Applied</label>
-       <label><input type="checkbox" class="app-toggle" data-app-status="rejected" checked> 🔴 Rejected</label>
-     </div>
-   JS (add once, just before </body>, alongside the excl-toggle script block):
-     <script>
-     document.querySelectorAll('.app-toggle').forEach(function(cb) {
-       cb.addEventListener('change', function() {
-         var status = cb.getAttribute('data-app-status');
-         var rows = document.querySelectorAll('tr[data-app-status="' + status + '"]');
-         rows.forEach(function(row) {
-           row.style.display = cb.checked ? '' : 'none';
-         });
-       });
-     });
-     </script>
-
-   ALREADY APPLIED SORT CONTROLS (added 30 August 2026, per user request): the 📂 Already
-   Applied table additionally gets three client-side sort buttons — Score, Company, Status
-   Date — placed in their own <div class="excl-filters"> (reuse the same CSS class, no new
-   layout container needed) immediately below the app-toggle filter box and above the
-   <div class="table-wrap">. This is a pure client-side row-reorder aid, like the excl-toggle/
-   app-toggle checkboxes — it never affects header counters or the underlying cache/feedback
-   data, and does not persist across runs on its own (each fresh report is generated with the
-   configured default applied, per below).
-   The <table class="data-table roles-table"> for this section must carry id="applied-table"
-   so the sort JS can target it specifically (no other table in the report needs this id).
-   Markup for the three buttons:
-     <div class="excl-filters" style="margin-top:-4px;">
-       <span style="color:#8892b0;font-size:0.85em;margin-right:6px;">Sort by:</span>
-       <button type="button" class="sort-btn" data-sort-key="score" onclick="sortAppliedTable('score', this)">Score</button>
-       <button type="button" class="sort-btn" data-sort-key="company" onclick="sortAppliedTable('company', this)">Company</button>
-       <button type="button" class="sort-btn" data-sort-key="date" onclick="sortAppliedTable('date', this)">Status Date</button>
-     </div>
-   DEFAULT SORT IS CONFIG-DRIVEN — read config.json's "applied_table_sort_default" object:
-     {
-       "applied_table_sort_default": {
-         "key": "date",
-         "direction": "desc"
-       }
-     }
-   "key" is one of "score" / "company" / "date" (matching the three buttons' data-sort-key
-   values); "direction" is "asc" or "desc". If config.json lacks this key (older config.json),
-   fall back to {key: "date", direction: "desc"} without editing config.json — same fallback
-   convention as report_section_defaults/excluded_filter_defaults/applied_filter_defaults
-   above. If the user asks in chat to change the default (e.g. "default to sorting by score
-   descending"), update this key in config.json — the only way the default persists across
-   runs, same mechanism as the other *_defaults keys.
-   At render time, apply the configured default two ways: (1) append " ▾" (desc) or " ▴" (asc)
-   to the matching button's label and add class="sort-btn active" to it (the other two buttons
-   get plain class="sort-btn"); (2) sort the table's data rows into that order before writing
-   them into the HTML, so the report is correct even with JavaScript disabled — do not rely on
-   the client-side script alone to produce the default order.
-   JS (add once, just before </body>, alongside the excl-toggle/app-toggle script blocks):
-     <script>
-     var appliedSortState = {key: '<default key>', asc: <true if direction is "asc" else false>};
-     function parseAppliedDate(text) {
-       var m = text.match(/(\d{2})-(\d{2})-(\d{4})/);
-       if (!m) return 0;
-       return new Date(parseInt(m[3]), parseInt(m[2])-1, parseInt(m[1])).getTime();
-     }
-     function sortAppliedTable(key, btn) {
-       var table = document.getElementById('applied-table');
-       var rows = Array.prototype.slice.call(table.querySelectorAll('tr')).slice(1);
-       if (appliedSortState.key === key) {
-         appliedSortState.asc = !appliedSortState.asc;
-       } else {
-         appliedSortState.key = key;
-         appliedSortState.asc = (key === 'company');
-       }
-       rows.sort(function(a, b) {
-         var va, vb;
-         if (key === 'score') {
-           va = parseInt(a.children[0].textContent) || 0;
-           vb = parseInt(b.children[0].textContent) || 0;
-         } else if (key === 'company') {
-           va = a.children[1].textContent.trim().toLowerCase();
-           vb = b.children[1].textContent.trim().toLowerCase();
-         } else if (key === 'date') {
-           va = parseAppliedDate(a.children[5].textContent);
-           vb = parseAppliedDate(b.children[5].textContent);
-         }
-         if (va < vb) return appliedSortState.asc ? -1 : 1;
-         if (va > vb) return appliedSortState.asc ? 1 : -1;
-         return 0;
-       });
-       rows.forEach(function(row) { table.appendChild(row); });
-       if (btn && btn.parentElement) { Array.prototype.slice.call(btn.parentElement.querySelectorAll('.sort-btn')).forEach(function(b) { b.classList.remove('active'); }); }
-       if (btn) btn.classList.add('active');
-     }
-     </script>
-   IMPORTANT — SCOPE THE ACTIVE-CLASS CLEAR TO THE CLICKED BUTTON'S OWN GROUP (see the
-   matching note under OTHER ROLES SORT CONTROLS below): use btn.parentElement to scope the
-   active-class clear, never a page-wide document.querySelectorAll('.sort-btn') — the Already
-   Applied and Other Roles tables share the .sort-btn CSS class, and a page-wide clear would
-   incorrectly reset the other table's active button when either is sorted.
-   Score sorts numerically descending-first-click (ties are stable/whatever DOM order they
-   arrive in); Company sorts alphabetically ascending-first-click; Status Date parses the
-   DD-MM-YYYY date out of the Status cell (column index 5, 0-based) regardless of whether it
-   reads "🟠 Applied ..." or "🔴 Rejected ...". Clicking the same button again reverses that
-   column's current direction; clicking a different button starts that column at its natural
-   first-click direction (score/date descending, company ascending) as coded above.
-   The CSS for `.sort-btn` / `.sort-btn:hover` / `.sort-btn.active` lives in
-   css/report-style-template.css alongside the existing `.excl-filters` rules — copy it into
-   every report's embedded <style> block verbatim, same as every other rule under MANDATORY
-   STYLE REFERENCE below.
-
-   - Each section sorted by descending score.
-   - Status badges: 🟠 Applied, 🔴 Rejected, ⛔ NOGO, 🔒 Closed, 🔽 Low score, ❌ Excluded
-     (the latter two added 16 July 2026 — see LOW SCORE STATUS and TITLE-KEYWORD-EXCLUDED
-     STATUS above; together they replace the blank "—" previously shown for Excluded rows
-     reached purely on score or title-keyword grounds).
-   - In tables AND cards, the Status field should show ONLY "Applied <date>"
-     or "Rejected <date>" — dates use DD-MM-YYYY, zero-padded, hyphen-separated
-     (added 2026-07-14, per user request — standardised to DD-MM-YYYY from the
-     previous 'Mon D'/'Mon YYYY' style), e.g. "Applied 11-06-2026",
-     "Rejected 03-02-2026". No emoji badges, no notes, no extra context. Colour-code: applied in
-     orange, rejected in red (use CSS classes, not inline styles).
-     NOGO/closed/low-score rows are NOT greyed out (no reduced opacity/colour change) —
-     the ⛔/🔒/🔽 icons are sufficient to convey status.
-   - NOGO/CLOSED/LOW-SCORE/EXCLUDED BADGE PLACEMENT — MANDATORY: the ⛔ NOGO / 🔒 Closed /
-     🔽 Low score / ❌ Excluded indicator must appear ONLY in the Status column (tables) or
-     the Status field (cards) — nowhere else in the row/card. Specifically:
-       a. Do NOT append a badge/span next to the company name (e.g. no
-          "Company <span class='nogo-badge'>⛔ NOGO</span>" in the
-          company-name cell).
-       b. Do NOT repeat the literal word "NOGO" or "Closed" as leading text
-          in the Notes/comment column (e.g. no "<em>NOGO</em> ..." or
-          "<em>NOGO — reason</em>" prefix).
-       c. The feedback comment's underlying REASON (the substantive text
-          after "NOGO — ", if any) may still appear in Notes for context —
-          just strip the leading "NOGO"/"NOGO — "/"Closed"/"Closed — " label
-          itself before writing it into Notes, since that label already
-          lives in the Status column.
-       d. If a feedback comment is ONLY the word "NOGO" with no additional
-          reason, leave the Notes cell to show just the score flags (no
-          empty "<em></em>" or redundant text).
-   - For High Priority cards, colour the "View Job →" button to match status:
-     applied → orange (btn-applied), rejected → red (btn-rejected).
-     Use CSS classes, not inline styles.
-10d. INTERVIEW TIMELINE / NEXT STEP FIELDS — inputs/job_feedback.json entries support three
-    additional optional fields (added 4 September 2026, per user request, backward compatible
-    — older entries without these fields are simply treated as having none of them; do not
-    backfill them retroactively except where explicitly instructed below):
-    - "interviews": an array of {"date": "YYYY-MM-DD", "stage": "<free text, e.g. '1st round',
-      '2nd round', 'Final'>", "note": "<optional free text>"} objects. Attach this to entries
-      with status_override "interview" (and it may also exist on "failed_interview" entries,
-      to preserve interview history for a role that ultimately fell through). This array holds
-      BOTH past and future interview dates for a job — a job can have multiple interviews
-      recorded over time. Populate/append to it going forward whenever the user reports a new
-      interview date for a tracked job (new entry appended, not overwritten). Only add an
-      entry with an explicit date the user (or a feedback comment) actually states — never
-      fabricate or estimate a date.
-    - "next_step": free-text description of what happens next for this job (e.g. "Waiting to
-      hear back from hiring manager", "Prepare case study for round 2"). Leave absent/blank
-      until the user provides one.
-    - "next_step_due_date": optional "YYYY-MM-DD" — when set, used for chronological sorting
-      in the 🔝 Top Priority section's "Next Steps" card; when absent/null, the item sorts to
-      the end of that card, in whatever order it naturally occurs.
-    These three fields feed the 🔝 Top Priority section (see rule a-1 under step 9 above) —
-    see that rule for exactly how "interviews", "next_step", and "next_step_due_date" are
-    rendered into the Interviews Timeline / Next Steps cards.
-10c. LOCATION FIELD — inputs/job_feedback.json entries have an optional "location" field
-    (added 8 July 2026, per the CANONICAL RULE — UNIQUE ROLE IDENTIFIER section above),
-    used together with company+title to match a feedback entry to the correct report job
-    when the same company+title exists in more than one location (e.g. NOGO on "Director of
-    Alliances EMEA" in London should not also silently apply to the same title posted for
-    Manchester). Populate it from the job posting's location whenever known; leave it null
-    if genuinely unknown. Matching falls back to company+title alone when either side lacks
-    a location — do NOT backfill or guess location for pre-existing entries that predate this
-    field.
-10b. URL FIELD — inputs/job_feedback.json entries have a "url" field for the LinkedIn job page.
-    MANDATORY: whenever adding or updating any entry in inputs/job_feedback.json (follow-up,
-    interview, failed_interview, skip, closed, or any other status), populate the "url"
-    field as follows:
-    - If the user's command includes a LinkedIn URL → use it directly.
-    - If no URL is provided → search LinkedIn using Company Name + Title
-      (via the connected browser tool: navigate to
-      https://www.linkedin.com/jobs/search/?keywords="TITLE"+"COMPANY"
-      and extract the currentJobId from the URL of the first exact match).
-      Set "url" to https://www.linkedin.com/jobs/view/<jobId>/
-    - If the LinkedIn listing cannot be found (0 results or removed) → set "url" to "".
-    Never leave "url" unset or null when a search was possible.
-    The Follow-up table Link column must always render this url as a clickable link.
-
-    HIRING MANAGER / L1_CONTACTS SCOPE — FOLLOW-UP ONLY (updated 9 July 2026, per user
-    request: these fields are only ever displayed in the 📌 Follow-up table, so the lookup
-    work for them is now scoped to status_override "follow-up" entries only — NOT interview,
-    failed_interview, closed, skip, or any other status). For any entry whose status_override
-    is NOT "follow-up", leave hiring_manager_name, hiring_manager_linkedin, L1_contacts_url,
-    and L1_contacts at their blank/empty defaults ("", "", "", []) and do not attempt any
-    lookup for them, regardless of what the general rules below say. The rules below (hiring
-    manager resolution, L1_contacts_url/L1_contacts population) apply ONLY when the entry's
-    status_override is "follow-up" — including when an existing entry's status_override is
-    later changed TO "follow-up" (populate at that point) or changed AWAY from "follow-up"
-    (no need to backfill/clear retroactively, but no new lookups either).
-
-    Each entry also has "hiring_manager_name" and "hiring_manager_linkedin" fields.
-    For status_override "follow-up" entries, populate these whenever the user provides the
-    hiring manager's name or LinkedIn profile URL in their command. Rules:
-    - If the user provides both name and URL → use both directly.
-    - If the user provides only a LinkedIn URL (no name) → navigate to that profile
-      via the connected browser tool and extract the full name from the page title or
-      heading. Set hiring_manager_name to the resolved name.
-    - If the user provides only a name (no URL) → set hiring_manager_name and
-      leave hiring_manager_linkedin blank.
-    - Leave both fields blank if not provided — do not attempt to auto-discover
-      hiring managers unless explicitly asked.
-    NEVER display "View Profile" in the Follow-up table — always resolve the name
-    before writing the HTML. The Hiring Manager cell must always show the person's
-    full name as the link text (or "—" if no hiring manager is known).
-    Each entry also has an "L1_contacts_url" field storing the LinkedIn people
-    search URL filtered to 1st-degree connections at that company:
-      https://www.linkedin.com/search/results/people/?currentCompany=%5B%22COMPANY_ID%22%5D&network=%5B%22F%22%5D
-    MANDATORY (for status_override "follow-up" entries only) — L1_contacts_url must be
-    populated automatically whenever:
-    - A new "follow-up" entry is created in inputs/job_feedback.json, OR
-    - An existing entry's status_override is changed to "follow-up", OR
-    - The company name of an existing "follow-up" entry is changed.
-    Process to build L1_contacts_url:
-    1. Navigate to https://www.linkedin.com/search/results/companies/?keywords=COMPANY_NAME
-       via the connected browser tool.
-    2. Identify the correct company in the results (match name and industry context).
-    3. Navigate to that company's LinkedIn page.
-    4. Extract the numeric company ID from the page DOM:
-         document.body.innerHTML.match(/urn:li:fsd_company:(\d+)/)
-       The FIRST match is the company's own ID.
-    5. Set L1_contacts_url to:
-         https://www.linkedin.com/search/results/people/?currentCompany=%5B%22ID%22%5D&network=%5B%22F%22%5D
-    6. Navigate to that search URL and read the page text to extract 1st-degree contacts:
-       - Count how many "• 1st" results appear.
-       - If 0 contacts → set L1_contacts_url to "" and L1_contacts to [].
-       - If 1–3 contacts → extract each person's name and profile URL
-         (use document.querySelectorAll('a[href*="/in/"]') and match against names
-         in the page text). Store as L1_contacts: [{name, url}, ...].
-       - If 4+ contacts → leave L1_contacts as [] (display handled via L1_contacts_url).
-    7. If the company cannot be found on LinkedIn, or the page is unavailable,
-       set L1_contacts_url to "" and L1_contacts to []. Do NOT leave either unset.
-
-    NOGO SHORTCUT — SKIP ALL LOOKUPS (added 9 July 2026, per user request: NOGO feedback
-    is simple and frequent, and must never trigger the URL-search or L1_contacts browsing
-    process above, or any other browser/LinkedIn lookup). Whenever the user reports a job as
-    NOGO (status_override "skip"), do ONLY the following — no browser tools, no LinkedIn
-    searches, no L1_contacts lookup, nothing else:
-    1. Look up the job's job_id/url/location directly from cache/jobs_seen_cache.json (and
-       cache/jobs_page_cache.json if useful) using the company+title given by the user — this
-       is a local file read, not a LinkedIn search, and is fine to do. If no matching cached
-       job_id is found, set "url" to "" rather than searching LinkedIn for it.
-    2. Add the entry to inputs/job_feedback.json: status_override "skip", comment "NOGO",
-       date_added = today, url/location from step 1, hiring_manager_name/
-       hiring_manager_linkedin left blank, L1_contacts_url = "" and L1_contacts = []
-       (do not attempt to populate these — the MANDATORY L1_contacts_url process above does
-       NOT apply to NOGO entries). Back up job_feedback.json to .bak first, write, then
-       validate the write parses as JSON, per INCREMENTAL CACHE WRITES.
-    3. Refresh the report: move the job out of whichever section it was in (High Priority or
-       Other Roles) into 🚫 Excluded with the ⛔ NOGO status, and update any header counters
-       that changed (e.g. High Priority count if it was previously High Priority). This can
-       and should be done as a direct incremental edit of the existing report HTML file (per
-       the earlier "update JSON + refresh dashboard, don't rerun the pipeline" guidance) —
-       do not re-scan emails, re-score jobs, re-scan applications, or re-visit LinkedIn pages
-       for this.
-    Nothing else. This is intentionally narrower than the general "10b. URL FIELD" process
-    above, which still applies in full to every OTHER status (follow-up, interview,
-    failed_interview, closed, etc.) — only "skip"/NOGO gets this shortcut.
-
-10. ALWAYS regenerate the HTML dashboard after any update to inputs/job_feedback.json
-    (new entries, status changes, comment edits). The report must stay in sync.
-    FAILED INTERVIEW SHORTCUT — when the user reports a failed interview without
-    requesting a full report run, do the following WITHOUT re-running the full project:
-    a. Add the entry to inputs/job_feedback.json with status_override "failed_interview".
-    b. Find the most recent HTML report in the reports/ folder.
-    c. Update ONLY the 💔 Failed Interviews collapsible table in that report:
-       insert the new row at the top (most recent first), sorted by date descending.
-    d. Do NOT touch any other section of the report.
-11. Red flags and green flags:
-   - Do NOT flag "Industry not aligned with CX/CPaaS/CCaaS/AI" as a red flag.
-   - Instead, show a green flag (✅) when industry IS aligned (CPaaS, CCaaS,
-     CX, Conversational AI, SaaS, Cloud Communications).
-   - Red flags should only highlight genuine concerns: seniority too junior,
-     function not partnerships, location unclear, recruitment agency, etc.
-   - MANDATORY FORMATTING: In BOTH High Priority cards AND the Other Roles
-     table Notes column, every flag MUST use HTML span tags:
-       Red flag:   <span class="flag flag-red">⚠ reason</span>
-       Green flag: <span class="flag flag-green">✅ reason</span>
-     Plain text flags (e.g. bare "⚠ text") are NOT acceptable — they render
-     without colour. The CSS .flag class is global (not scoped to .hp-card),
-     so these spans work correctly in both cards and table cells.
-   - FLAGS ARE TEXT-ONLY — no pill/chip backgrounds. The .flag-red and
-     .flag-green classes apply colour to the text only; they do NOT add any
-     background-color. Do NOT add inline background styles to flag spans.
-     The original card/cell background must always show through. 
