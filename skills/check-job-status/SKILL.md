@@ -20,6 +20,20 @@ already rejected from, or waste time on a NOGO role. Three sources must ALL be c
 Gmail "Jobs" label, inputs/job_feedback.json overrides, and the report segmentation rules
 (see TASK_prompt.txt step 9 for segmentation; that part is not repeated here).
 
+## MANDATORY — refresh the report in the SAME turn, every time (added 6 October 2026)
+
+Writing a status to `inputs/job_feedback.json` or `cache/applications_cache.json` is only
+half the job. Whenever the user gives feedback live in conversation (NOGO, applied, rejected,
+closed, follow-up, interview, failed_interview, a comment, a date correction — anything),
+you must also refresh `reports/daily-job-report-<date>.html` in that same turn, before
+replying "done" or "logged" — move the job to its correct section and update every header
+counter that changed. Do not leave this for the next scheduled daily run, and do not wait for
+the user to point out the report is stale. See the "INTERACTIVE FEEDBACK — REFRESH THE REPORT
+IN THE SAME TURN" banner at the top of TASK_prompt.txt and item 10 / the NOGO SHORTCUT /
+FAILED INTERVIEW SHORTCUT sections there for the full procedure — this skill file only flags
+that the step exists; TASK_prompt.txt has the authoritative how-to. This was missed three
+times in one live session before this note was added — treat it as non-negotiable.
+
 ## Protocol
 
 ### Step 1 — Build the full company + title + location list (or reuse the master job list)
@@ -148,3 +162,7 @@ is allowed to appear. Apply those rules as written — this skill does not resta
 6. **Using a single search for all companies.** Always search individually, per company.
 7. **Matching on company name alone.** A Gmail hit for "Google" doesn't mean the user applied
    to every Google role in the report — always confirm the specific title (Step 4).
+8. **Updating the JSON but not the report.** Writing job_feedback.json or
+   applications_cache.json and stopping there, leaving the report on screen/disk stale until
+   the next scheduled run. The refresh is part of the same turn, not a follow-up task — see
+   the MANDATORY section above.
