@@ -17,10 +17,12 @@ LinkedIn sends two types of alert emails, and both contain job listings:
 
 1. **Ongoing alert emails** — subject like `"director of strategic partnerships": Acme - Role
    posted on 6/19/26`. Easy to spot: a single job or small digest, clearly labelled.
-2. **New alert confirmation emails** — subject like `Eric: your job alert for ("CPaaS" OR
-   "CCaaS") has been created`. These look like setup notifications, but LinkedIn also
-   includes the **first batch of matching jobs** inside the body — indistinguishable from an
-   ongoing alert in content, just a different subject line.
+2. **New alert confirmation emails** — subject like `<Your Name>: your job alert for
+   ("CPaaS" OR "CCaaS") has been created`. LinkedIn prefixes this subject with the Gmail
+   account holder’s own first name, not a fixed word — match on the rest of the pattern.
+   These look like setup notifications, but LinkedIn also includes the **first batch of
+   matching jobs** inside the body — indistinguishable from an ongoing alert in content,
+   just a different subject line.
 
 Skipping type 2 misses entire batches of postings — this is exactly what happened when
 Cresta (99), Google (94), Zendesk (89), and Guidewire (83) were all omitted because they
@@ -98,6 +100,6 @@ would change the entire ranking if added after the fact.
 | Email type | Subject pattern | Contains jobs? |
 |------------|----------------|---------------|
 | Ongoing alert | `"keyword": Company – Role posted on date` | Yes — usually 1 job |
-| New alert confirmation | `Eric: your job alert for ("X" OR "Y") has been created` | **Yes — first batch of matches** |
-| Application confirmation | `Eric, your application was sent to Company` | No — skip for extraction |
+| New alert confirmation | `<Your Name>: your job alert for ("X" OR "Y") has been created` | **Yes — first batch of matches** |
+| Application confirmation | `<Your Name>, your application was sent to Company` | No — skip for extraction |
 | Saved jobs reminder | (informational) | No — skip for extraction |
